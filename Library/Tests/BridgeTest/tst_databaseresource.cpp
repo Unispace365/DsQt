@@ -26,12 +26,18 @@ class DatabaseResourceTest : public QObject {
     void filepath_data();
     void filepath();
     void filepath_missingKeyReturnsDefault();
+
+    void type_isLowerCase_data();
+    void type_isLowerCase();
+
+    void url_data();
+    void url();
 };
 
 void DatabaseResourceTest::emptyResource_hasSafeDefaults() {
     DatabaseResource resource;
     QVERIFY(!resource.isValid());
-    QCOMPARE(resource.filepath(), QString());
+    QCOMPARE(resource.url(), QUrl());
     QCOMPARE(resource.type(), QString());
     QCOMPARE(resource.width(), 0.0);
     QCOMPARE(resource.height(), 0.0);
@@ -130,6 +136,10 @@ void DatabaseResourceTest::filepath_data() {
                                         << QString("C:/Users/me/AppData/Local/project/uploads/video.mp4") << true;
 }
 
+// filepath() is deprecated in favour of url(), but it is still tested until it is removed.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+
 void DatabaseResourceTest::filepath() {
     QFETCH(QString, stored);
     QFETCH(QString, expected);
@@ -146,6 +156,53 @@ void DatabaseResourceTest::filepath_missingKeyReturnsDefault() {
     DatabaseResource resource;
     QEXPECT_FAIL("", "the default value is also passed through QUrl::toLocalFile()", Continue);
     QCOMPARE(resource.filepath("/some/default.png"), QString("/some/default.png"));
+}
+
+QT_WARNING_POP
+
+// DsResource::getTypeName() produces lower case names ("image", "video", ...). type() returns lower case whatever is
+// stored, so code only ever has to compare with lower case names.
+void DatabaseResourceTest::type_isLowerCase_data() {
+    QTest::addColumn<QString>("stored");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("lower case") << "image" << "image";
+    QTest::newRow("upper case") << "VIDEO" << "video";
+    QTest::newRow("mixed case") << "Pdf" << "pdf";
+    QTest::newRow("with a space") << "image sequence" << "image sequence";
+}
+
+void DatabaseResourceTest::type_isLowerCase() {
+    QFETCH(QString, stored);
+    QFETCH(QString, expected);
+    QCOMPARE(DatabaseResource(makeResourceHash("a.png", stored)).type(), expected);
+}
+
+// url() accepts everything Bridge stores in "filepath": plain local paths, file URLs and web addresses.
+void DatabaseResourceTest::url_data() {
+    QTest::addColumn<QString>("stored");
+    QTest::addColumn<QUrl>("expected");
+
+    QTest::newRow("windows path") << "C:/media/logo.png" << QUrl::fromLocalFile("C:/media/logo.png");
+    QTest::newRow("windows file url") << "file:///C:/media/logo.png" << QUrl::fromLocalFile("C:/media/logo.png");
+    QTest::newRow("unix path") << "/media/logo.png" << QUrl::fromLocalFile("/media/logo.png");
+    QTest::newRow("unix file url") << "file:///media/logo.png" << QUrl::fromLocalFile("/media/logo.png");
+    QTest::newRow("path with spaces") << "C:/my media/logo 1.png" << QUrl::fromLocalFile("C:/my media/logo 1.png");
+    QTest::newRow("web address") << "https://example.com/page" << QUrl("https://example.com/page");
+    QTest::newRow("empty") << "" << QUrl();
+}
+
+void DatabaseResourceTest::url() {
+    QFETCH(QString, stored);
+    QFETCH(QUrl, expected);
+    const QUrl actual = DatabaseResource(makeResourceHash(stored)).url();
+    QCOMPARE(actual, expected);
+    if (expected.isLocalFile()) QCOMPARE(actual.toLocalFile(), expected.toLocalFile());
+
+    // Without a "filepath" field there is no URL.
+    QVariantHash hash = makeResourceHash(stored);
+    hash.remove("filepath");
+    QCOMPARE(DatabaseResource(hash).url(), QUrl());
 }
 
 QTEST_GUILESS_MAIN(DatabaseResourceTest)

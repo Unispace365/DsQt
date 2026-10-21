@@ -51,6 +51,10 @@ add_bridge_test(tst_databaserecord)
 add_bridge_test(tst_databasecontent)
 add_bridge_test(tst_databaseevents)
 
+# DsEventSchedule creates a DsQmlClock (a Qt Quick item), so it needs a GUI application.
+add_bridge_test(tst_eventschedule)
+set_tests_properties(tst_eventschedule PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # BridgeQuery / QmlBridge tests (in-memory SQLite database, so this one also needs Qt6::Sql).
 qt_add_executable(test_ds_bridge_query
     tst_dsbridgequerytest.cpp

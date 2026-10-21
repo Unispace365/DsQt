@@ -1,5 +1,9 @@
 #include "testHelpers.h"
 
+#include "settings/dsSettings.h"
+#include "settings/dsSettingsFile.h"
+
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
 
@@ -81,6 +85,12 @@ class DatabaseEventsTest : public QObject {
     void eventTimeline_overlappingEvent_splitsTheLongerOne();
 
     void getCurrentEvent();
+    void getCurrentEvent_onlyThisPlatform();
+
+    void nextEventChange_data();
+    void nextEventChange();
+    void nextEventChange_noEvents();
+    void nextChange_onlyThisPlatform();
 
     void isNow_overnight_data();
     void isNow_overnight();
@@ -93,7 +103,28 @@ class DatabaseEventsTest : public QObject {
     void isNow_dstFallBack_bothOccurrencesOfTheRepeatedHour();
     void isNow_dstSpringForward_continuesAcrossTheGap();
     void durationInSeconds_isWallClockTimeOnDstDays();
+
+  private:
+    /// Configures app_settings platform.id for the duration of a test. An empty uid means "no platform".
+    void setPlatform(const QString& uid);
+
+    QTemporaryDir m_settingsDir;
 };
+
+void DatabaseEventsTest::setPlatform(const QString& uid) {
+    auto& settings = dsqt::Settings::instance();
+    if (!settings.hasSettingsFile("app_settings")) {
+        QVERIFY(m_settingsDir.isValid());
+        settings.setSearchPaths({m_settingsDir.path()});
+        dsqt::Settings::add("app_settings");
+    }
+    auto* file = settings.settingsFile("app_settings");
+    QVERIFY(file);
+    if (uid.isEmpty())
+        file->resetOverride("platform.id");
+    else
+        file->set("platform.id", uid);
+}
 
 // ---- Predicates ------------------------------------------------------------------------------------------------
 
@@ -379,6 +410,95 @@ void DatabaseEventsTest::getCurrentEvent() {
     QCOMPARE(content.getCurrentEvent(at(13, 30)).uid(), QString("C"));    // B has ended, C started after A.
     QCOMPARE(content.getCurrentEvent(at(14, 30)).uid(), QString("A"));    // Back to A.
     QVERIFY(content.getCurrentEvent(at(18)).isEmpty());                   // Everything has ended.
+}
+
+// Events are scheduled per platform (their parents). getCurrentEvent() only considers the configured platform's events.
+void DatabaseEventsTest::getCurrentEvent_onlyThisPlatform() {
+    using Access = DatabaseContentTestAccess;
+    DatabaseContent content;
+    Access::add(content, makeRecord("P1", "ROOT_PLATFORM", 1));
+    Access::add(content, makeRecord("P2", "ROOT_PLATFORM", 2));
+    Access::add(content, makeEvent("mine", QTime(9, 0), QTime(17, 0), kAllDays, {"P1"}));
+    Access::add(content, makeEvent("other", QTime(11, 0), QTime(13, 0), kAllDays, {"P2"})); // Would win at 12:00.
+    Access::add(content, makeEvent("shared", QTime(14, 0), QTime(15, 0), kAllDays, {"P1", "P2"}));
+
+    setPlatform("P1");
+    QCOMPARE(content.getCurrentEvent(at(12)).uid(), QString("mine"));
+    QCOMPARE(content.getCurrentEvent(at(14, 30)).uid(), QString("shared"));
+
+    setPlatform("P2");
+    QCOMPARE(content.getCurrentEvent(at(10)).uid(), QString()); // "mine" is not scheduled for P2.
+    QCOMPARE(content.getCurrentEvent(at(12)).uid(), QString("other"));
+
+    // Without a configured platform, all events are considered.
+    setPlatform({});
+    QCOMPARE(content.getCurrentEvent(at(12)).uid(), QString("other"));
+}
+
+// ---- Next change ------------------------------------------------------------------------------------------------
+//
+// nextEventChange() returns the first moment after "now" at which one of the events starts or ends: the only moments
+// at which the current event can change.
+
+void DatabaseEventsTest::nextEventChange_data() {
+    QTest::addColumn<DatabaseRecordList>("events");
+    QTest::addColumn<QDateTime>("now");
+    QTest::addColumn<QDateTime>("expected");
+
+    const DatabaseRecord today = makeEvent("A", QTime(9, 0), QTime(17, 0));
+    QTest::newRow("before the start") << list({today}) << at(8) << at(9);
+    QTest::newRow("at the start: next is the end") << list({today}) << at(9) << at(17);
+    QTest::newRow("during") << list({today}) << at(12) << at(17);
+    QTest::newRow("at the end: nothing later") << list({today}) << at(17) << QDateTime();
+    QTest::newRow("after the end") << list({today}) << at(18) << QDateTime();
+
+    const DatabaseRecord allWeek = makeEvent("W", QTime(9, 0), QTime(17, 0), kAllDays, {}, {}, kMonday, kNextMonday);
+    QTest::newRow("after today's end: tomorrow's start") << list({allWeek}) << at(18) << at(9, 0, 0, kTomorrow);
+    QTest::newRow("after the last day") << list({allWeek}) << at(18, 0, 0, kNextMonday) << QDateTime();
+
+    const DatabaseRecord weekend =
+        makeEvent("E", QTime(9, 0), QTime(17, 0), kSaturday | kSundayBit, {}, {}, kMonday, kNextMonday);
+    QTest::newRow("skips weekdays") << list({weekend}) << at(12) << at(9, 0, 0, QDate(2026, 10, 3));
+    QTest::newRow("no weekend day left in the range") << list({weekend}) << at(18, 0, 0, kSunday) << QDateTime();
+
+    const DatabaseRecord later = makeEvent("L", QTime(10, 0), QTime(11, 0), kAllDays, {}, {}, kTomorrow, kTomorrow);
+    QTest::newRow("starts on a later date") << list({later}) << at(12) << at(10, 0, 0, kTomorrow);
+
+    const DatabaseRecord inner = makeEvent("B", QTime(11, 0), QTime(13, 0));
+    QTest::newRow("earliest of several: a start") << list({today, inner}) << at(10) << at(11);
+    QTest::newRow("earliest of several: an end") << list({today, inner}) << at(12) << at(13);
+    QTest::newRow("earliest of several: the outer end") << list({today, inner}) << at(14) << at(17);
+
+    const DatabaseRecord overnight = makeEvent("N", QTime(22, 0), QTime(2, 0));
+    QTest::newRow("overnight windows are never active") << list({overnight}) << at(12) << QDateTime();
+    QTest::newRow("overnight next to a normal event") << list({overnight, today}) << at(8) << at(9);
+}
+
+void DatabaseEventsTest::nextEventChange() {
+    QFETCH(DatabaseRecordList, events);
+    QFETCH(QDateTime, now);
+    QFETCH(QDateTime, expected);
+    QCOMPARE(dsqt::bridge::nextEventChange(events, now), expected);
+}
+
+void DatabaseEventsTest::nextEventChange_noEvents() {
+    QVERIFY(!dsqt::bridge::nextEventChange({}, at(12)).isValid());
+}
+
+void DatabaseEventsTest::nextChange_onlyThisPlatform() {
+    using Access = DatabaseContentTestAccess;
+    DatabaseContent content;
+    Access::add(content, makeRecord("P1", "ROOT_PLATFORM", 1));
+    Access::add(content, makeRecord("P2", "ROOT_PLATFORM", 2));
+    Access::add(content, makeEvent("mine", QTime(9, 0), QTime(17, 0), kAllDays, {"P1"}));
+    Access::add(content, makeEvent("other", QTime(11, 0), QTime(13, 0), kAllDays, {"P2"}));
+
+    setPlatform("P1");
+    QCOMPARE(content.nextChange(at(10)), at(17)); // "other" starting at 11:00 does not matter.
+    setPlatform("P2");
+    QCOMPARE(content.nextChange(at(10)), at(11));
+    setPlatform({});
+    QCOMPARE(content.nextChange(at(12)), at(13));
 }
 
 // ---- Overnight events ------------------------------------------------------------------------------------------

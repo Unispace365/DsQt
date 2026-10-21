@@ -57,8 +57,8 @@ inline DatabaseRecord makeRecord(const QString& uid, const QString& variant, int
     return makeRecord(uid, extra);
 }
 
-/// A media field value, shaped like DsResource::toQml().
-inline QVariantHash makeResourceHash(const QString& filepath, const QString& type = "IMAGE", double width = 1920,
+/// A media field value, shaped like DsResource::toQml(). Types are lower case, like DsResource::getTypeName().
+inline QVariantHash makeResourceHash(const QString& filepath, const QString& type = "image", double width = 1920,
                                      double height = 1080,
                                      const QVariantList& crop = {0.0, 0.0, 1.0, 1.0}) {
     QVariantHash hash;

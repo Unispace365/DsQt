@@ -34,6 +34,12 @@ class DatabaseRecordTest : public QObject {
 
     void filepath_data();
     void filepath();
+
+    void typeUidAndIs();
+    void text();
+    void number();
+    void flag();
+    void url();
 };
 
 void DatabaseRecordTest::emptyRecord_hasSafeDefaults() {
@@ -216,6 +222,10 @@ void DatabaseRecordTest::filepath_data() {
                                         << QString("C:/Users/me/AppData/Local/project/uploads/video.mp4") << true;
 }
 
+// filepath() is deprecated in favour of url(), but it is still tested until it is removed.
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+
 void DatabaseRecordTest::filepath() {
     QFETCH(QString, stored);
     QFETCH(QString, expected);
@@ -225,6 +235,58 @@ void DatabaseRecordTest::filepath() {
 
     if (knownBug) QEXPECT_FAIL("", "filepath() only understands file: URLs, but Bridge stores plain paths", Continue);
     QCOMPARE(record.filepath("media"), expected);
+}
+
+QT_WARNING_POP
+
+void DatabaseRecordTest::typeUidAndIs() {
+    const DatabaseRecord record = makeRecord("r", {{"type_uid", "UNlQWsJ6ktMk"}, {"type_key", "welcome_playlist"}});
+    QCOMPARE(record.typeUid(), QString("UNlQWsJ6ktMk"));
+    QVERIFY(record.is("welcome_playlist"));
+    QVERIFY(!record.is("media"));
+    QVERIFY(!record.is(QString()));
+
+    // A type without an app key has an empty type_key: is() must not match an empty key.
+    const DatabaseRecord noKey = makeRecord("r", {{"type_uid", "abc"}, {"type_key", ""}});
+    QVERIFY(!noKey.is(QString()));
+    QCOMPARE(DatabaseRecord().typeUid(), QString());
+}
+
+void DatabaseRecordTest::text() {
+    const DatabaseRecord record = makeRecord("r", {{"title", "Hello"}, {"empty", ""}, {"count", 3}});
+    QCOMPARE(record.text("title"), QString("Hello"));
+    QCOMPARE(record.text("empty", "default"), QString()); // Present but empty is not missing.
+    QCOMPARE(record.text("count"), QString("3"));
+    QCOMPARE(record.text("missing"), QString());
+    QCOMPARE(record.text("missing", "default"), QString("default"));
+}
+
+void DatabaseRecordTest::number() {
+    // queryTables() stores NUMBER fields as float.
+    const DatabaseRecord record =
+        makeRecord("r", {{"duration", 12.5f}, {"zero", 0.0f}, {"asText", "7"}, {"notANumber", "seven"}});
+    QCOMPARE(record.number("duration"), 12.5);
+    QCOMPARE(record.number("zero", 30.0), 0.0); // Present, so not the default.
+    QCOMPARE(record.number("asText"), 7.0);
+    QCOMPARE(record.number("notANumber", 30.0), 30.0);
+    QCOMPARE(record.number("missing"), 0.0);
+    QCOMPARE(record.number("missing", 30.0), 30.0);
+}
+
+void DatabaseRecordTest::flag() {
+    const DatabaseRecord record = makeRecord("r", {{"loop", true}, {"autoplay", false}});
+    QCOMPARE(record.flag("loop"), true);
+    QCOMPARE(record.flag("autoplay", true), false); // Present, so not the default.
+    QCOMPARE(record.flag("missing"), false);
+    QCOMPARE(record.flag("missing", true), true);
+}
+
+void DatabaseRecordTest::url() {
+    const DatabaseRecord record =
+        makeRecord("r", {{"media", makeResourceHash("C:/media/logo.png")}, {"title", "not a resource"}});
+    QCOMPARE(record.url("media"), QUrl::fromLocalFile("C:/media/logo.png"));
+    QCOMPARE(record.url("title"), QUrl());
+    QCOMPARE(record.url("missing"), QUrl());
 }
 
 QTEST_GUILESS_MAIN(DatabaseRecordTest)

@@ -27,7 +27,9 @@
  *      automatically). Every time the clock emits `secondsChanged` the schedule re-evaluates
  *      which events are active.
  *   2. **Database updates** — it also connects to `DsQmlBridge::databaseChanged` so the event
- *      list is refreshed whenever the underlying data changes.
+ *      list is refreshed whenever the underlying data changes. That signal arrives before the
+ *      ContentModel tree is updated, so `eventsChanged` is emitted once more on
+ *      `DsQmlBridge::bridgeUpdated`, when every event's `model` can be resolved.
  *
  * The heavy lifting (database query, filtering, sorting, timeline construction) is performed on
  * a background thread via `QtConcurrent::run`. The result is handed back to the main thread
@@ -72,6 +74,7 @@
 #include "bridge/dsBridgeDatabase.h"
 #include "ui/dsQmlClock.h"
 #include "model/dsContentModel.h"
+#include "model/dsDiffListModel.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -97,19 +100,23 @@ namespace dsqt::model {
  * The `order` property reflects the event's position in the priority-sorted list produced
  * by `DsQmlEventSchedule`. It can be used together with `color()` to assign a consistent
  * color to each event across repeaters or delegates.
+ *
+ * The schedule keeps the same `DsQmlEvent` object for an event for as long as the event is
+ * listed, and updates its properties in place when something changes, so bindings to an
+ * event's properties stay valid and are notified.
  */
 class DsQmlEvent : public QObject {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QString uid READ uid CONSTANT)
-    Q_PROPERTY(QString type READ type CONSTANT)
+    Q_PROPERTY(QString type READ type NOTIFY recordChanged)
     Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
     Q_PROPERTY(QDateTime start READ start WRITE setStart NOTIFY startChanged)
     Q_PROPERTY(QDateTime end READ end WRITE setEnd NOTIFY endChanged)
-    Q_PROPERTY(qint8 days READ days CONSTANT)
+    Q_PROPERTY(qint8 days READ days NOTIFY recordChanged)
     Q_PROPERTY(qsizetype order READ order WRITE setOrder NOTIFY orderChanged)
-    Q_PROPERTY(double secondsSinceMidnight READ secondsSinceMidnight CONSTANT)
-    Q_PROPERTY(double durationInSeconds READ durationInSeconds CONSTANT)
+    Q_PROPERTY(double secondsSinceMidnight READ secondsSinceMidnight NOTIFY timesChanged)
+    Q_PROPERTY(double durationInSeconds READ durationInSeconds NOTIFY timesChanged)
     Q_PROPERTY(dsqt::model::ContentModel* model READ model FINAL)
     Q_PROPERTY(bool isNow READ isNow WRITE setIsNow NOTIFY isNowChanged FINAL)
   public:
@@ -136,6 +143,7 @@ class DsQmlEvent : public QObject {
         if (m_start == start) return;
         m_start = start;
         emit startChanged();
+        emit timesChanged();
     }
 
     QDateTime end() const { return m_end; }
@@ -143,6 +151,7 @@ class DsQmlEvent : public QObject {
         if (m_end == end) return;
         m_end = end;
         emit endChanged();
+        emit timesChanged();
     }
 
     int days() const;
@@ -168,9 +177,15 @@ class DsQmlEvent : public QObject {
 
     const bridge::DatabaseRecord& record() const { return m_record; }
 
+    /// Takes over the state of another version of the same event (same uid), emitting the change signals of every
+    /// property that changes. Used by DsQmlEventSchedule to update the objects that QML already holds.
+    void updateFrom(const DsQmlEvent& other);
+
+    /// Two events are equal if they describe the same event with the same state: uid, order, times, isNow, and the
+    /// record's content (which includes the title).
     bool operator==(const DsQmlEvent& rhs) const {
-        // Do not compare titles.
-        return (m_order == rhs.m_order && m_start == rhs.m_start && m_end == rhs.m_end && m_isNow == rhs.m_isNow && uid() == rhs.uid());
+        return m_order == rhs.m_order && m_start == rhs.m_start && m_end == rhs.m_end && m_isNow == rhs.m_isNow &&
+               m_title == rhs.m_title && m_record == rhs.m_record;
     }
     bool operator!=(const DsQmlEvent& rhs) const { return !(*this == rhs); }
 
@@ -182,6 +197,10 @@ class DsQmlEvent : public QObject {
     void startChanged();
     void endChanged();
     void orderChanged();
+    /// The record changed: `type`, `days` and `model` may be different.
+    void recordChanged();
+    /// The start or end changed: `secondsSinceMidnight` and `durationInSeconds` may be different.
+    void timesChanged();
 
     void isNowChanged();
 
@@ -190,9 +209,98 @@ class DsQmlEvent : public QObject {
     QString                m_title;
     QDateTime              m_start;
     QDateTime              m_end;
-    qsizetype              m_order;
+    qsizetype              m_order = 0;
     mutable dsqt::model::ContentModel *m_model = nullptr;
     bool m_isNow=false;
+};
+
+/**
+ * @brief A list model of DsQmlEvents, for ListView, Repeater and other QML views.
+ *
+ * Provided by DsQmlEventSchedule as `eventsModel` and `timelineModel`. Every property of DsQmlEvent is a role with the
+ * same name: `uid`, `type`, `title`, `start`, `end`, `days`, `order`, `isNow`, `secondsSinceMidnight` and
+ * `durationInSeconds`. The `event` role is the DsQmlEvent itself, for `model` and `color()`.
+ *
+ * The model only signals what changed (see DiffListModel): when an event becomes active, only its `isNow` role changes,
+ * and views keep their delegates.
+ *
+ * @code
+ * Column {
+ *     Repeater {
+ *         model: schedule.timelineModel
+ *         delegate: Text {
+ *             required property string title
+ *             required property date start
+ *             required property bool isNow
+ *             text: Qt.formatTime(start, "hh:mm") + "  " + title
+ *             font.bold: isNow
+ *         }
+ *     }
+ * }
+ * @endcode
+ */
+class DsEventListModel : public DiffListModel {
+    Q_OBJECT
+    QML_NAMED_ELEMENT(DsEventListModel)
+    QML_UNCREATABLE("DsEventListModel is provided by DsEventSchedule (eventsModel, timelineModel).")
+
+    /// The number of events.
+    Q_PROPERTY(int count READ count NOTIFY countChanged FINAL)
+
+  public:
+    enum Role {
+        UidRole = Qt::UserRole + 1,
+        TypeRole,
+        TitleRole,
+        StartRole,
+        EndRole,
+        DaysRole,
+        OrderRole,
+        IsNowRole,
+        SecondsSinceMidnightRole,
+        DurationInSecondsRole,
+        EventRole
+    };
+    Q_ENUM(Role)
+
+    using DiffListModel::DiffListModel;
+
+    /// Replaces the events, emitting only the signals that describe the actual difference. Events are matched by uid
+    /// (the n-th occurrence of a uid with the n-th occurrence, as an event can appear more than once in a timeline).
+    void setEvents(const QList<DsQmlEvent*>& events);
+
+    int count() const { return int(m_rows.size()); }
+
+    /// Returns all roles of the event at the specified row, by role name. Returns an empty map for an invalid row.
+    Q_INVOKABLE QVariantMap get(int row) const;
+
+    int                    rowCount(const QModelIndex& parent = {}) const override;
+    QVariant               data(const QModelIndex& index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+  signals:
+    void countChanged();
+
+  private:
+    // A copy of the event's values, so that the diff can tell which roles changed.
+    struct Row {
+        QString     uid;
+        QString     type;
+        QString     title;
+        QDateTime   start;
+        QDateTime   end;
+        int         days  = 0;
+        qsizetype   order = 0;
+        bool        isNow = false;
+        double      secondsSinceMidnight = 0;
+        double      durationInSeconds    = 0;
+        DsQmlEvent* event                = nullptr;
+    };
+
+    static Row      toRow(DsQmlEvent* event);
+    static QVariant value(const Row& row, int role);
+
+    QList<Row> m_rows;
 };
 
 /**
@@ -209,8 +317,17 @@ class DsQmlEvent : public QObject {
  * the day's events, then notifies QML through `eventsChanged` only when the result differs
  * from the previous state.
  *
- * @note All three list properties (`events`, `timeline`, `current`) share a single
- *       `eventsChanged` notification signal.
+ * An event keeps the same DsQmlEvent object for as long as it is listed: on every update, the
+ * new state is matched to the existing objects by uid, and their properties are updated in
+ * place. So `current`, `events` and `timeline` always hold valid objects, and bindings to
+ * their properties are notified when something changes.
+ *
+ * To show the events in a ListView, or in a Repeater in a Row or Column, use `eventsModel`
+ * and `timelineModel` (see DsEventListModel): they only signal what changed, so views keep
+ * their delegates. The `events` and `timeline` lists are reset as a whole on `eventsChanged`.
+ *
+ * @note The `events`, `timeline` and `current` properties share a single `eventsChanged`
+ *       notification signal. It is emitted whenever anything about the events changed.
  */
 class DsQmlEventSchedule : public QObject {
     Q_OBJECT
@@ -219,6 +336,10 @@ class DsQmlEventSchedule : public QObject {
     Q_PROPERTY(QQmlListProperty<DsQmlEvent> events READ events NOTIFY eventsChanged)
     Q_PROPERTY(QQmlListProperty<DsQmlEvent> timeline READ timeline NOTIFY eventsChanged)
     Q_PROPERTY(dsqt::model::DsQmlEvent* current READ current NOTIFY eventsChanged)
+    /// The same events as `events`, as a list model.
+    Q_PROPERTY(dsqt::model::DsEventListModel* eventsModel READ eventsModel CONSTANT FINAL)
+    /// The same events as `timeline`, as a list model.
+    Q_PROPERTY(dsqt::model::DsEventListModel* timelineModel READ timelineModel CONSTANT FINAL)
     Q_PROPERTY(dsqt::ui::DsQmlClock* clock READ clock WRITE setClock NOTIFY clockChanged)
 
   public:
@@ -254,6 +375,11 @@ class DsQmlEventSchedule : public QObject {
         return m_events.front();
     }
 
+    /// Returns `events` as a list model.
+    DsEventListModel* eventsModel() { return &m_eventsModel; }
+    /// Returns `timeline` as a list model.
+    DsEventListModel* timelineModel() { return &m_timelineModel; }
+
     /// Returns the clock used to determine the current time.
     ui::DsQmlClock* clock() const { return m_clock; }
     /// Sets the clock used to determine the current time. An internal default clock is used
@@ -287,6 +413,13 @@ class DsQmlEventSchedule : public QObject {
     void onUpdated();
 
   private:
+    friend class DsEventScheduleTest;
+
+    // Brings `current` in line with `next`, keeping the existing objects of events that are still listed. Takes
+    // ownership of the objects in `next`. Returns true if anything changed.
+    bool reconcile(QList<DsQmlEvent*>& current, const QList<DsQmlEvent*>& next);
+
+  private:
     struct FutureResult {
         QList<DsQmlEvent*> events;
         QList<DsQmlEvent*> timeline;
@@ -299,6 +432,8 @@ class DsQmlEventSchedule : public QObject {
     QFutureWatcher<FutureResult> m_watcher;  // Tracks the async task.
     dsqt::ui::DsQmlClock*        m_clock        = nullptr;
     dsqt::ui::DsQmlClock*        m_defaultClock = nullptr;
+    DsEventListModel             m_eventsModel{this};
+    DsEventListModel             m_timelineModel{this};
 };
 
 } // namespace dsqt::model

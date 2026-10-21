@@ -51,6 +51,7 @@ qt_add_qml_module(Core
         core/dsQmlTextMeasurer.h
         core/dsReloadUrlInterceptor.h core/dsReloadUrlInterceptor.cpp
         model/dsContentModel.cpp model/dsContentModel.h
+        model/dsDiffListModel.h
         model/dsQmlTextFileModel.cpp model/dsQmlTextFileModel.h
         model/dsResource.cpp model/dsResource.h
         model/qJsonModel.cpp model/qJsonModel.h

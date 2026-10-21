@@ -57,10 +57,6 @@ DsQmlBridge::DsQmlBridge()
     // in a crash upon exit from a 'double free' error.
     QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
     m_content = model::ContentModel::createNamed("Bridge");
-    //connect database changed to bridge updated, since for now they are effectively the same thing.
-    //This is to provide a more specific signal that can be listened to on the main thread to know when Bridge
-    //has finished updating and all relevant properties have been updated.
-    connect(this, &DsQmlBridge::databaseChanged, this, &DsQmlBridge::bridgeUpdated);
 }
 
 model::ContentModel* DsQmlBridge::content() const {
@@ -111,6 +107,10 @@ void DsQmlBridge::setContent(model::ContentModel* newContent) {
 void DsQmlBridge::setDatabase(DatabaseContent&& database) {
     m_database = std::move(database);
     emit databaseChanged();
+}
+
+void DsQmlBridge::notifyUpdated() {
+    emit bridgeUpdated();
 }
 
 } // namespace dsqt::bridge

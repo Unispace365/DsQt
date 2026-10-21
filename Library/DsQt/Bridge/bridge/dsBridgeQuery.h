@@ -206,6 +206,7 @@ class DsBridgeSqlQuery : public QObject {
     bool isBridgeSyncRunning();
 
   private slots:
+    // Runs when the background read has finished: publishes the database, then starts the ContentModel pipeline.
     void onUpdated();
     // Create content records on the main thread.
     void onProcessContent();
@@ -249,6 +250,9 @@ class DsBridgeSqlQuery : public QObject {
      * @brief Queries the database and updates content models.
      */
     void queryDatabase();
+
+    // Hands a copy of mContent to DsQmlBridge, which emits databaseChanged().
+    void publishDatabase();
 
     /**
      * @brief Queries the database tables and updates models.

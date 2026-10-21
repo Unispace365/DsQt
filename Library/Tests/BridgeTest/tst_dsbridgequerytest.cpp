@@ -2,6 +2,7 @@
 #include "bridge/dsQmlBridge.h"
 #include "model/dsContentModel.h"
 
+#include <QFuture>
 #include <QRegularExpression>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -29,6 +30,7 @@ class DSBridgeQueryTest : public QObject {
     void queryTables_publishesAndRemovesTags();
     void qmlBridge_tagLookups();
     void qmlBridge_tagAssociationsUpdate();
+    void onUpdated_publishesDatabaseBeforeTree();
 
   private:
     bool execute(const QString& sql);
@@ -48,6 +50,7 @@ bool DSBridgeQueryTest::execute(const QString& sql) {
 void DSBridgeQueryTest::publishContent() {
     QSignalSpy updated(&DsQmlBridge::instance(), &DsQmlBridge::bridgeUpdated);
     mQuery->mContent = mQuery->queryTables();
+    mQuery->publishDatabase(); // What onUpdated() does before it starts the ContentModel pipeline.
     mQuery->onProcessContent();
     QTRY_COMPARE(updated.count(), 1);
 }
@@ -227,6 +230,7 @@ void DSBridgeQueryTest::queryTables_publishesAndRemovesTags() {
 
     mQuery->mContent = mQuery->queryTables();
     auto record      = model::ContentModel::createOrUpdate(mQuery->mContent.find("record1"));
+    mQuery->publishDatabase();
     mQuery->onProcessContent();
     QTRY_COMPARE(updated.count(), 1);
 
@@ -244,6 +248,7 @@ void DSBridgeQueryTest::queryTables_publishesAndRemovesTags() {
     QVERIFY(execute("DELETE FROM value WHERE tags = 'tag1'"));
     mQuery->mContent = mQuery->queryTables();
     model::ContentModel::createOrUpdate(mQuery->mContent.find("record1"));
+    mQuery->publishDatabase();
     mQuery->onProcessContent();
     QTRY_COMPARE(updated.count(), 2);
 
@@ -259,6 +264,7 @@ void DSBridgeQueryTest::queryTables_publishesAndRemovesTags() {
     QVERIFY(execute("DELETE FROM value WHERE field_type = 'TAGS'"));
     mQuery->mContent = mQuery->queryTables();
     model::ContentModel::createOrUpdate(mQuery->mContent.find("record1"));
+    mQuery->publishDatabase();
     mQuery->onProcessContent();
     QTRY_COMPARE(updated.count(), 3);
 
@@ -375,6 +381,29 @@ void DSBridgeQueryTest::qmlBridge_tagAssociationsUpdate() {
     QVERIFY(bridge.getRecordsWithTag("tag2").isEmpty());
     QVERIFY(bridge.getRecordsWithTagClass("subjects").isEmpty());
     QVERIFY(bridge.getTagsForRecord("record1").isEmpty());
+}
+
+// DatabaseRecord users get the data as soon as it has been read (databaseChanged), ContentModel users once the tree has
+// been built (bridgeUpdated).
+void DSBridgeQueryTest::onUpdated_publishesDatabaseBeforeTree() {
+    auto&      bridge = DsQmlBridge::instance();
+    QSignalSpy database(&bridge, &DsQmlBridge::databaseChanged);
+    QSignalSpy updated(&bridge, &DsQmlBridge::bridgeUpdated);
+
+    // What queryDatabase() does, without the background thread.
+    mQuery->mFutures.setFuture(QtFuture::makeReadyValueFuture(mQuery->queryTables()));
+    mQuery->onUpdated();
+
+    // The database is published at once; the ContentModel tree has not been built yet.
+    QCOMPARE(database.count(), 1);
+    QCOMPARE(updated.count(), 0);
+    QCOMPARE(bridge.database().find("record1").value("title").toString(), "An article");
+    QVERIFY(!bridge.getRecordById("record1"));
+
+    // bridgeUpdated() follows once the tree is done, without publishing the database again.
+    QTRY_COMPARE(updated.count(), 1);
+    QCOMPARE(database.count(), 1);
+    QVERIFY(bridge.getRecordById("record1"));
 }
 
 } // namespace dsqt::bridge

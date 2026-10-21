@@ -113,14 +113,18 @@ class DsQmlBridge : public QObject {
     void contentChanged();
 
     /**
-     * @brief Emitted when the root content is updated. Thread-safe version.
+     * @brief Emitted as soon as new data has been read: database() now returns it. Emitted on the main thread.
+     *
+     * This is the earliest moment to use the new data from C++ (DatabaseRecord, DatabaseContent). The ContentModel
+     * tree (content(), getRecordById()) is not up to date yet: it is updated afterwards, which can take seconds.
+     * Code that uses ContentModel, and QML in general, should listen to bridgeUpdated() instead.
      */
     void databaseChanged();
 
     /**
-     * @brief Emitted when the bridge has updated. In practice this is the same as databaseChanged, but with the
-     * semantic meaning that the update is complete and all relevant properties have been updated.
-     * You should listen to this on the main thread.
+     * @brief Emitted when an update is complete: both database() and the ContentModel tree (content(),
+     * getRecordById()) are up to date. Always follows databaseChanged(). Listen to this from QML and from code that
+     * uses ContentModel. You should listen to this on the main thread.
      */
     void bridgeUpdated();
 
@@ -128,8 +132,10 @@ class DsQmlBridge : public QObject {
     DsQmlBridge();
 
     friend class DsBridgeSqlQuery;
+    friend struct DsQmlBridgeTestAccess; // Lets unit tests publish a database without running the SQL queries.
     void setContent(dsqt::model::ContentModel* newContent);
     void setDatabase(bridge::DatabaseContent&& database);
+    void notifyUpdated();
 
     dsqt::model::ContentModel* m_content = nullptr;
     bridge::DatabaseContent    m_database;

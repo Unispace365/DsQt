@@ -148,10 +148,11 @@ public:
             return;
         }
 
-        const QString type = res.type().toUpper();
-        const QString path = res.filepath();
+        const QString type = res.type(); // Lower case: "image", "video", ...
+        const QUrl    url  = res.url();  // Accepts plain paths as well as file URLs.
+        const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
 
-        if (type == QLatin1String("IMAGE")) {
+        if (type == QLatin1String("image")) {
             QImageReader reader(path);
             reader.setAutoTransform(true);
             QImage image = reader.read();
@@ -162,10 +163,10 @@ public:
             m_sourcePixmap = QPixmap::fromImage(cropped(image, res.crop()));
             m_stack->setCurrentWidget(m_imageLabel);
             rescale();
-        } else if (type == QLatin1String("VIDEO")) {
+        } else if (type == QLatin1String("video")) {
             m_sourcePixmap = QPixmap();
             m_stack->setCurrentWidget(m_video);
-            m_player->setSource(QUrl::fromLocalFile(path));
+            m_player->setSource(url);
             m_player->play();
         } else {
             // PDF, WEB, or anything without a dedicated preview.
@@ -227,7 +228,7 @@ static QString formatFieldValue(const DatabaseRecord &record, const QString &key
 {
     if (record.isResource(key)) {
         const DatabaseResource res = record.resource(key);
-        return QStringLiteral("[%1] %2").arg(res.type(), res.filepath());
+        return QStringLiteral("[%1] %2").arg(res.type(), res.url().toDisplayString(QUrl::PreferLocalFile));
     }
 
     const QVariant v = record.value(key);

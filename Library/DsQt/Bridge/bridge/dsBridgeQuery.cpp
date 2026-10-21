@@ -270,6 +270,11 @@ bool DsBridgeSqlQuery::isBridgeSyncRunning() {
 void DsBridgeSqlQuery::onUpdated() {
     // This runs in the main thread when the background task completes.
     mContent = mFutures.result();
+
+    // The new data is complete: publish it right away. Code that works with DatabaseRecords does not need the
+    // ContentModel tree, so it should not have to wait for it. bridgeUpdated() follows once the tree is done.
+    publishDatabase();
+
     if (mContent.m_queue.isEmpty()) {
         // No new content to process. Go straight to cleaning up stale content so that bridge signals are emitted.
         mContent.m_queue = ContentLookup::get().keys();
@@ -278,6 +283,13 @@ void DsBridgeSqlQuery::onUpdated() {
         // We're going to process all content in chunks, so that we do not affect the main thread too much.
         QTimer::singleShot(1, this, &DsBridgeSqlQuery::onProcessContent);
     }
+}
+
+void DsBridgeSqlQuery::publishDatabase() {
+    // DatabaseContent only holds implicitly shared Qt containers, so this copy is cheap. mContent keeps its own
+    // reference, because the ContentModel pipeline below still reads from it.
+    DsQmlBridge::instance().setDatabase(DatabaseContent(mContent));
+    qCDebug(lgBridgeSyncQuery) << "Database published.";
 }
 
 void DsBridgeSqlQuery::onProcessContent() {
@@ -437,8 +449,8 @@ void DsBridgeSqlQuery::onPublishContent() {
     // Update root and emit contentChanged() signal.
     bridge.setContent(root);
 
-    // Update thread-safe database and emit databaseChanged() signal.
-    bridge.setDatabase(std::move(mContent));
+    // The database was published when it was read (see onUpdated()). Now the ContentModel tree is done as well.
+    bridge.notifyUpdated();
 
     qCDebug(lgBridgeSyncQuery) << "Database sync pipeline complete.";
 

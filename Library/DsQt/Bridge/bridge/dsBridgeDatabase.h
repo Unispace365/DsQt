@@ -5,9 +5,11 @@
 #include <QHash>
 #include <QRectF>
 #include <QString>
+#include <QTimeZone>
 #include <QUrl>
 #include <QVariantHash>
 
+#include <algorithm>
 #include <bitset>
 #include <set>
 
@@ -27,12 +29,20 @@ class DatabaseResource : public QVariantHash {
 
     /// Returns the file path of the resource. If the resource is invalid or the `filepath` field is missing, returns
     /// the specified default value.
+    /// @deprecated Use url() instead. filepath() only understands file URLs: for a plain path, which is what Bridge
+    /// usually stores, it returns an empty string. For a local path, use url().toLocalFile().
+    [[deprecated("Use url() instead; filepath() returns an empty string for plain paths. For a local path, use "
+                 "url().toLocalFile().")]]
     QString filepath(const QString& defaultValue = "") const {
         return QUrl(value("filepath", defaultValue).toString()).toLocalFile();
     }
-    /// Returns the type of the resource. If the resource is invalid or the `type` field is missing, returns an empty
-    /// string.
-    QString type() const { return value("type", {}).toString(); }
+    /// Returns the location of the resource as a URL, or an empty URL if the resource has none. Bridge stores either a
+    /// plain local path ("C:/media/logo.png") or a file URL ("file:///C:/media/logo.png"); both are returned as a file
+    /// URL. Web resources ("https://...") are returned as they are. Use this for QML sources and media players.
+    QUrl url() const { return toUrl(value("filepath", {}).toString()); }
+    /// Returns the type of the resource in lower case: "image", "video", "pdf", "web", ... (see DsResource). If the
+    /// resource is invalid or the `type` field is missing, returns an empty string.
+    QString type() const { return value("type", {}).toString().toLower(); }
     /// Returns the width of the resource. If the resource is invalid or the `width` field is missing, returns 0.
     qreal width() const {
         qreal w{0};
@@ -54,6 +64,15 @@ class DatabaseResource : public QVariantHash {
             toFloat(params[3], h))
             return {x, y, w, h};
         return {0, 0, 1, 1};
+    }
+
+    /// Turns a stored location into a URL: plain paths become file URLs, URLs are returned as they are.
+    static QUrl toUrl(const QString& location) {
+        if (location.isEmpty()) return {};
+        const QUrl url(location);
+        // A one-letter scheme is a Windows drive ("C:/media/logo.png"), not a URL scheme.
+        if (url.isValid() && url.scheme().size() > 1) return url;
+        return QUrl::fromLocalFile(location);
     }
 
   private:
@@ -80,12 +99,38 @@ class DatabaseRecord : public QVariantHash {
     QString uid() const { return value("uid", {}).toString(); }
     /// Returns the name of the record as entered in the CMS.
     QString recordName() const { return value("record_name", {}).toString(); }
-    /// Returns the display name of the content type.
+    /// Returns the display name of the content type, as entered in the CMS. Editors can change it, so do not use it to
+    /// recognise a type: use typeKey() or typeUid() instead.
     QString typeName() const { return value("type_name", {}).toString(); }
-    /// Returns the `appKey` of the content type.
+    /// Returns the app key of the content type, as entered in the CMS. Can be empty, and different types can share it.
     QString typeKey() const { return value("type_key", {}).toString(); }
+    /// Returns the unique identifier of the content type. Never empty, and unique, but not readable.
+    QString typeUid() const { return value("type_uid", {}).toString(); }
+    /// Returns true if the record's content type has the specified app key (see typeKey()). Always false for an empty
+    /// key.
+    bool is(const QString& typeKey) const { return !typeKey.isEmpty() && this->typeKey() == typeKey; }
     /// Returns the sort order, or -1 if unknown.
     int rank() const { return value("rank", -1).toInt(); }
+
+    /// Returns the value of the specified key as text (TEXT and RICH_TEXT fields, OPTIONS fields return the option's
+    /// app key). If the record does not have the key, returns the default value.
+    QString text(const QString& key, const QString& defaultValue = {}) const {
+        const QVariant v = value(key);
+        return v.isValid() ? v.toString() : defaultValue;
+    }
+    /// Returns the value of the specified key as a number (NUMBER fields). If the record does not have the key, or the
+    /// value is not a number, returns the default value.
+    double number(const QString& key, double defaultValue = 0.0) const {
+        bool         ok = false;
+        const double n  = value(key).toDouble(&ok);
+        return ok ? n : defaultValue;
+    }
+    /// Returns the value of the specified key as a boolean (CHECKBOX fields). If the record does not have the key,
+    /// returns the default value.
+    bool flag(const QString& key, bool defaultValue = false) const {
+        const QVariant v = value(key);
+        return v.isValid() ? v.toBool() : defaultValue;
+    }
 
     /// Returns the value of the specified key as a list of strings, split by the specified separator.
     QStringList list(const QString& key, QChar sep = ',') const {
@@ -116,10 +161,17 @@ class DatabaseRecord : public QVariantHash {
     DatabaseResource resource(const QString& key) const { return DatabaseResource(value(key).toHash()); }
 
     /// If this record is a resource, returns the file path.
+    /// @deprecated Use url(key) instead. filepath() only understands file URLs: for a plain path, which is what Bridge
+    /// usually stores, it returns an empty string. For a local path, use url(key).toLocalFile().
+    [[deprecated("Use url(key) instead; filepath() returns an empty string for plain paths. For a local path, use "
+                 "url(key).toLocalFile().")]]
     QString filepath(const QString& key, const QString& defaultValue = "") const {
         QVariantHash fileinfo = value(key, {}).toHash();
         return QUrl(fileinfo.value("filepath", defaultValue).toString()).toLocalFile();
     }
+    /// If the specified key is a resource, returns its location as a URL (see DatabaseResource::url()). Otherwise,
+    /// returns an empty URL.
+    QUrl url(const QString& key) const { return resource(key).url(); }
 
     /// If this record is an event, returns the start date and time.
     QDateTime start() const { return value("start_date_time", {}).toDateTime(); }
@@ -210,10 +262,16 @@ class DatabaseContent {
     DatabaseRecord getPlatform() const;
     /// Returns the first platform record found with the specified type name.
     DatabaseRecord getPlatform(const QString& typeName) const;
-    /// Returns the currently active event record based on the current local date and time. If there are multiple active
-    /// events, the one with the highest priority (lowest rank) is returned. If there are no active events, an empty
-    /// record is returned.
+    /// Returns this platform's currently active event, based on the specified local date and time. If there are
+    /// multiple active events, the one with the highest priority (see sortEvents()) is returned. If there are no
+    /// active events, an empty record is returned. Only events scheduled for the platform from getPlatform() are
+    /// considered; if no platform is configured, all events are.
     DatabaseRecord getCurrentEvent(const QDateTime& localDateTime) const;
+    /// Returns the first moment after the specified local date and time at which one of this platform's events starts
+    /// or ends, or an invalid QDateTime if none of them does. The current event (see getCurrentEvent()) can only change
+    /// at such a moment, so this is when to look again: set a timer instead of polling. Considers the same events as
+    /// getCurrentEvent(). See also nextEventChange().
+    QDateTime nextChange(const QDateTime& localDateTime) const;
 
   private:
     friend class DatabaseIterator;
@@ -538,6 +596,34 @@ static void sortEvents(DatabaseRecordList& events, const QDateTime& localDateTim
 
     // Sort from highest priority to lowest priority.
     std::stable_sort(events.begin(), events.end(), heuristic);
+}
+
+// Returns the first moment after the specified date and time at which one of the events starts or ends, or an invalid
+// QDateTime if none of them does. Takes into account the dates, the daily start and end times and the weekdays of each
+// event, like isNow(). Events whose end time is not after their start time are never active (see isNow()), so they
+// are ignored. The result is in the time zone of `localDateTime`.
+static QDateTime nextEventChange(const DatabaseRecordList& events, const QDateTime& localDateTime) {
+    QDateTime result;
+    for (const auto& event : events) {
+        const QDateTime start = event.start();
+        const QDateTime end   = event.end();
+        if (!start.isValid() || !end.isValid() || end.time() <= start.time()) continue;
+
+        // Weekdays repeat every week, so the next start or end is at most a week after the first day to check.
+        QDate       day  = std::max(localDateTime.date(), start.date());
+        const QDate last = std::min(end.date(), day.addDays(7));
+        for (; day <= last; day = day.addDays(1)) {
+            if (!isToday(day, start, end, event.days())) continue;
+            const QDateTime begins(day, start.time(), localDateTime.timeZone());
+            const QDateTime ends(day, end.time(), localDateTime.timeZone());
+            const QDateTime candidate = begins > localDateTime ? begins : ends;
+            if (candidate > localDateTime) {
+                if (!result.isValid() || candidate < result) result = candidate;
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 // Given a list of events, returns a timeline of events for the specified date.

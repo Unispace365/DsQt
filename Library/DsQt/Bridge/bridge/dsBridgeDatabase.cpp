@@ -18,10 +18,17 @@ DatabaseRecord DatabaseContent::getPlatform(const QString& typeName) const {
 
 DatabaseRecord DatabaseContent::getCurrentEvent(const QDateTime& localDateTime) const {
     DatabaseRecordList records = events();
+    filterEvents(records, getPlatform()); // Does nothing if no platform is configured.
     filterEvents(records, localDateTime);
     sortEvents(records, localDateTime);
     if (!records.isEmpty()) return records.front();
     return {};
+}
+
+QDateTime DatabaseContent::nextChange(const QDateTime& localDateTime) const {
+    DatabaseRecordList records = events();
+    filterEvents(records, getPlatform()); // Does nothing if no platform is configured.
+    return nextEventChange(records, localDateTime);
 }
 
 } // namespace dsqt::bridge

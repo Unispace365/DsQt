@@ -41,6 +41,7 @@ qt_add_qml_module(Bridge
         model/dsContentModelItemModel.cpp model/dsContentModelItemModel.h
         model/dsQmlEventSchedule.cpp model/dsQmlEventSchedule.h
         model/dsQmlPlaylist.cpp model/dsQmlPlaylist.h
+        model/dsRecordListModel.cpp model/dsRecordListModel.h
 )
 
 set(BridgeTargets ${BridgeTargets} PARENT_SCOPE)

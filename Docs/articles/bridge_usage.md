@@ -41,9 +41,9 @@ Item {
 }
 ```
 
-`bridgeUpdated` fires both when the content tree changes (`contentChanged`) and when the raw database is refreshed (`databaseChanged`). For most UI work, listening to `bridgeUpdated` is sufficient.
+`bridgeUpdated` fires when an update is complete: the raw database and the content tree are both up to date. For UI work, listening to `bridgeUpdated` is sufficient.
 
-\note Always use `bridgeUpdated` in QML — do not connect to `contentChanged` or `databaseChanged` directly. Those signals exist for internal C++ use and do not guarantee that the full content pipeline (processing, linking, sorting) has completed. `bridgeUpdated` is emitted only after the pipeline finishes, so data is always in a consistent state when it fires.
+\note Always use `bridgeUpdated` in QML — do not connect to `contentChanged` or `databaseChanged` directly. `databaseChanged` fires as soon as the raw database has been read, before the content tree is updated: it is meant for C++ code that uses `database()` (see \ref dsbridgedatabase_usage). `bridgeUpdated` is emitted only after the whole pipeline finishes, so the content tree is always in a consistent state when it fires.
 
 # DsBridge Reference
 
@@ -52,7 +52,7 @@ Item {
 | `content` (property) | The root of the content tree as a `ContentModel`. |
 | `bridgeUpdated` (signal) | Emitted when the full update pipeline completes. **Use this in QML.** |
 | `contentChanged` (signal) | Internal — emitted mid-pipeline when the content tree is rebuilt. Do not use in QML. |
-| `databaseChanged` (signal) | Internal — emitted mid-pipeline when the raw database records change. Do not use in QML. |
+| `databaseChanged` (signal) | Emitted as soon as new data has been read, before the content tree is updated. For C++ code that uses `database()`. Do not use in QML. |
 | `getPlatformRecord()` | Returns the `ContentModel` for the current platform, or `null`. |
 | `getPlatformUid()` | Returns the UID string of the current platform. |
 | `getPlatformUids()` | Returns a list of all platform UIDs. |
@@ -199,7 +199,7 @@ Image, video, and PDF fields are delivered as objects with the following sub-pro
 | Sub-property | Type | Description |
 |--------------|------|-------------|
 | `filepath` | string | Absolute local path to the file. |
-| `type` | string | `"IMAGE"`, `"VIDEO"`, `"PDF"`, or `"WEB"`. |
+| `type` | string | Lower case: `"image"`, `"video"`, `"pdf"`, or `"web"`. |
 | `width` | real | Native width of the media in pixels. |
 | `height` | real | Native height of the media in pixels. |
 | `crop` | list | Crop parameters `[x, y, w, h]` in normalized [0–1] coordinates. |
@@ -217,7 +217,7 @@ Image {
 // Field: "Media" (appKey: "media", type: IMAGE or VIDEO)
 
 Image {
-    visible: record.media?.type === "IMAGE"
+    visible: record.media?.type === "image"
     source: "file:///" + (record.media?.filepath ?? "")
 }
 ```
@@ -292,6 +292,8 @@ DsEventSchedule {
 | `type` | string | Filter events by `type_name`. Empty string includes all. |
 | `events` | list | All events active today, sorted by priority. |
 | `timeline` | list | Like `events`, but with overlapping events merged into one. |
+| `eventsModel` | DsEventListModel | `events` as a list model. Use this for a `ListView` or `Repeater`. |
+| `timelineModel` | DsEventListModel | `timeline` as a list model. Use this for a `ListView` or `Repeater`. |
 | `current` | DsQmlEvent | The highest-priority event active right now, or `null`. |
 | `clock` | DsQmlClock | Optional clock to drive automatic minute-by-minute updates. |
 
@@ -310,6 +312,8 @@ DsEventSchedule {
 }
 ```
 
+An event keeps the same `DsQmlEvent` object for as long as it is listed. When something changes (an event starts, or an editor renames it), the object's properties are updated in place, so bindings such as `schedule.current.title` stay valid and update. `eventsChanged` is emitted whenever anything about the events changed.
+
 ## DsQmlEvent Properties
 
 Each item in `events` or `timeline` is a `DsQmlEvent`:
@@ -325,22 +329,31 @@ Each item in `events` or `timeline` is a `DsQmlEvent`:
 | `secondsSinceMidnight` | real | Start time in seconds from midnight. |
 | `durationInSeconds` | real | Duration in seconds. |
 | `order` | int | Sort index, useful for color assignment. |
+| `isNow` | bool | Whether the event is active right now. |
 | `model` | ContentModel | The full content record for this event, giving access to all schema fields by `appKey`. |
+
+`eventsModel` and `timelineModel` have a role for each of these properties, with the same name (except `model`), plus an `event` role that holds the `DsQmlEvent` itself, for `model` and `color()`. They also have a `count` property and a `get(row)` method.
 
 ## Displaying Events
 
+Use `eventsModel` or `timelineModel` to show events in a `ListView`, or in a `Repeater` inside a `Row` or `Column`. The models only signal what changed: when an event becomes active, only its `isNow` role changes, and the view keeps its delegates. A `ListView` can animate added, removed and moved events with its transitions. (A `Repeater` over `events` or `timeline` recreates all delegates whenever anything changes.)
+
 ```qml
-// Show all events scheduled for today.
+// Show all events scheduled for today, with the active one in bold.
 Column {
     Repeater {
-        model: schedule.events
+        model: schedule.eventsModel
         delegate: Text {
-            required property var modelData
-            text: modelData.title + "  " +
-                  Qt.formatTime(modelData.start, "h:mm ap") + " – " +
-                  Qt.formatTime(modelData.end,   "h:mm ap")
+            required property string title
+            required property date start
+            required property date end
+            required property bool isNow
+            text: title + "  " +
+                  Qt.formatTime(start, "h:mm ap") + " – " +
+                  Qt.formatTime(end,   "h:mm ap")
             color: "white"
             font.pixelSize: 28
+            font.bold: isNow
         }
     }
 }

@@ -17,6 +17,18 @@ int DsQmlEvent::days() const {
     return m_record.value(DsQmlEventSchedule::EffectiveDays).toInt();
 }
 
+void DsQmlEvent::updateFrom(const DsQmlEvent& other) {
+    if (m_record != other.m_record) {
+        m_record = other.m_record;
+        emit recordChanged();
+    }
+    setTitle(other.m_title);
+    setStart(other.m_start);
+    setEnd(other.m_end);
+    setOrder(other.m_order);
+    setIsNow(other.m_isNow);
+}
+
 ContentModel *DsQmlEvent::model() const {
     if(!m_model) {
         QString modelUid = m_record.value("uid").toString();
@@ -39,6 +51,12 @@ DsQmlEventSchedule::DsQmlEventSchedule(const QString& type_name, QObject* parent
     // Listen to content updates.
     connect(&bridge::DsQmlBridge::instance(), &bridge::DsQmlBridge::databaseChanged, this,
             &DsQmlEventSchedule::updateNow);
+
+    // databaseChanged() arrives before the ContentModel tree is up to date, so DsQmlEvent::model() may not find the
+    // event's ContentModel yet. Once the tree is done, tell QML to read the events (and their models) again.
+    connect(&bridge::DsQmlBridge::instance(), &bridge::DsQmlBridge::bridgeUpdated, this, [this]() {
+        if (!m_events.isEmpty() || !m_timeline.isEmpty()) emit eventsChanged();
+    });
 
     // Connect the watcher to handle task completion.
     connect(&m_watcher, &QFutureWatcher<FutureResult>::finished, this, &DsQmlEventSchedule::onUpdated);
@@ -78,37 +96,55 @@ void DsQmlEventSchedule::onUpdated() {
     // This runs in the main thread when the background task completes.
     FutureResult result = m_watcher.result();
 
-    bool hasChanged = m_events.size() != result.events.size();
-    hasChanged |= m_timeline.size() != result.timeline.size();
+    // Keep the objects that QML already holds, and update them in place.
+    bool hasChanged = reconcile(m_events, result.events);
+    hasChanged |= reconcile(m_timeline, result.timeline);
 
-    if (!hasChanged) {
-        for (qsizetype i = 0; !hasChanged && i < result.events.size(); ++i)
-            hasChanged |= *(m_events[i]) != *(result.events[i]);
-        for (qsizetype i = 0; !hasChanged && i < result.timeline.size(); ++i)
-            hasChanged |= *(m_timeline[i]) != *(result.timeline[i]);
-    }
-
-    // Set parent now that we're in the main thread.
-    for (auto event : std::as_const(result.events)) {
-        event->setParent(this);
-    }
-    for (auto event : std::as_const(result.timeline)) {
-        event->setParent(this);
-    }
-
-    // Remove existing events.
-    for (auto event : std::as_const(m_events)) {
-        event->deleteLater();
-    }
-    for (auto event : std::as_const(m_timeline)) {
-        event->deleteLater();
-    }
-
-    // Store result.
-    m_events   = std::move(result.events);
-    m_timeline = std::move(result.timeline);
+    // The models only signal what differs, so this is cheap when nothing changed.
+    m_eventsModel.setEvents(m_events);
+    m_timelineModel.setEvents(m_timeline);
 
     if (hasChanged) emit eventsChanged();
+}
+
+bool DsQmlEventSchedule::reconcile(QList<DsQmlEvent*>& current, const QList<DsQmlEvent*>& next) {
+    // Match by uid. An event can appear more than once in a timeline: the n-th occurrence is matched with the n-th.
+    auto              uid         = [](const DsQmlEvent* event) { return event->uid(); };
+    const QStringList currentKeys = numberedKeys(current, uid);
+    const QStringList nextKeys    = numberedKeys(next, uid);
+
+    QHash<QString, DsQmlEvent*> existing;
+    existing.reserve(current.size());
+    for (qsizetype i = 0; i < current.size(); ++i)
+        existing.insert(currentKeys[i], current[i]);
+
+    bool               changed = current.size() != next.size();
+    QList<DsQmlEvent*> result;
+    result.reserve(next.size());
+    for (qsizetype i = 0; i < next.size(); ++i) {
+        DsQmlEvent* fresh = next[i];
+        if (DsQmlEvent* kept = existing.take(nextKeys[i])) {
+            // Same event: keep the object QML may hold, and take over the new state (emitting its change signals).
+            changed |= i >= current.size() || current[i] != kept || *kept != *fresh;
+            kept->updateFrom(*fresh);
+            delete fresh; // Created for this update only; it was moved to this thread in update().
+            result.append(kept);
+        } else {
+            // New event.
+            fresh->setParent(this);
+            result.append(fresh);
+            changed = true;
+        }
+    }
+
+    // Events that are no longer listed. Deleted later, so that anything still using them this turn is safe.
+    for (DsQmlEvent* gone : std::as_const(existing)) {
+        gone->deleteLater();
+        changed = true;
+    }
+
+    current = result;
+    return changed;
 }
 
 /// Performs the full filter → sort → timeline pipeline on a background thread.
@@ -186,6 +222,99 @@ void DsQmlEvent::setIsNow(bool newIsNow)
         return;
     m_isNow = newIsNow;
     emit isNowChanged();
+}
+
+// ---- DsEventListModel ----------------------------------------------------------------------------------------------
+
+DsEventListModel::Row DsEventListModel::toRow(DsQmlEvent* event) {
+    Row row;
+    row.uid                  = event->uid();
+    row.type                 = event->type();
+    row.title                = event->title();
+    row.start                = event->start();
+    row.end                  = event->end();
+    row.days                 = event->days();
+    row.order                = event->order();
+    row.isNow                = event->isNow();
+    row.secondsSinceMidnight = event->secondsSinceMidnight();
+    row.durationInSeconds    = event->durationInSeconds();
+    row.event                = event;
+    return row;
+}
+
+void DsEventListModel::setEvents(const QList<DsQmlEvent*>& events) {
+    QList<Row> rows;
+    rows.reserve(events.size());
+    for (DsQmlEvent* event : events)
+        rows.append(toRow(event));
+
+    const int before = count();
+    applyDiff(
+        m_rows, rows, [](const Row& row) { return row.uid; },
+        [](const Row& a, const Row& b) {
+            QList<int> roles;
+            if (a.type != b.type) roles << TypeRole;
+            if (a.title != b.title) roles << TitleRole;
+            if (a.start != b.start) roles << StartRole;
+            if (a.end != b.end) roles << EndRole;
+            if (a.days != b.days) roles << DaysRole;
+            if (a.order != b.order) roles << OrderRole;
+            if (a.isNow != b.isNow) roles << IsNowRole;
+            if (a.secondsSinceMidnight != b.secondsSinceMidnight) roles << SecondsSinceMidnightRole;
+            if (a.durationInSeconds != b.durationInSeconds) roles << DurationInSecondsRole;
+            if (a.event != b.event) roles << EventRole;
+            return roles;
+        });
+    if (count() != before) emit countChanged();
+}
+
+QVariantMap DsEventListModel::get(int row) const {
+    if (row < 0 || row >= m_rows.size()) return {};
+    QVariantMap result;
+    const auto  names = roleNames();
+    for (auto it = names.cbegin(); it != names.cend(); ++it)
+        result.insert(QString::fromUtf8(it.value()), value(m_rows[row], it.key()));
+    return result;
+}
+
+int DsEventListModel::rowCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : count();
+}
+
+QVariant DsEventListModel::data(const QModelIndex& index, int role) const {
+    if (!checkIndex(index, CheckIndexOption::IndexIsValid | CheckIndexOption::ParentIsInvalid)) return {};
+    return value(m_rows[index.row()], role);
+}
+
+QHash<int, QByteArray> DsEventListModel::roleNames() const {
+    return {{UidRole, "uid"},
+            {TypeRole, "type"},
+            {TitleRole, "title"},
+            {StartRole, "start"},
+            {EndRole, "end"},
+            {DaysRole, "days"},
+            {OrderRole, "order"},
+            {IsNowRole, "isNow"},
+            {SecondsSinceMidnightRole, "secondsSinceMidnight"},
+            {DurationInSecondsRole, "durationInSeconds"},
+            {EventRole, "event"}};
+}
+
+QVariant DsEventListModel::value(const Row& row, int role) {
+    switch (role) {
+    case UidRole: return row.uid;
+    case TypeRole: return row.type;
+    case TitleRole: return row.title;
+    case StartRole: return row.start;
+    case EndRole: return row.end;
+    case DaysRole: return row.days;
+    case OrderRole: return row.order;
+    case IsNowRole: return row.isNow;
+    case SecondsSinceMidnightRole: return row.secondsSinceMidnight;
+    case DurationInSecondsRole: return row.durationInSeconds;
+    case EventRole: return QVariant::fromValue(row.event);
+    default: return {};
+    }
 }
 
 } // namespace dsqt::model
