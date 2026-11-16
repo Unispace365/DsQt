@@ -76,6 +76,9 @@ qt_add_qml_module(Waffles
         qml/waffles/playlist/DsPlaylistViewer.qml
         qml/waffles/playlist/PresentationController.qml
         qml/waffles/menu_launcher/DsContentLauncher.qml
+        qml/waffles/menu_launcher/DsLauncherHeader.qml
+        qml/waffles/menu_launcher/DsLauncherRow.qml
+        qml/waffles/menu_launcher/DsLauncherIcon.qml
         qml/waffles/menu_launcher/DsSection.qml
         qml/waffles/menu_launcher/DsTestLauncher.qml
 
@@ -85,6 +88,25 @@ qt_add_qml_module(Waffles
         qml/ui/DsPdfViewer.qml
 
     RESOURCES
+        data/images/waffles/content_launcher/back.svg
+        data/images/waffles/content_launcher/back_pressed.svg
+        data/images/waffles/content_launcher/close.svg
+        data/images/waffles/content_launcher/content.svg
+        data/images/waffles/content_launcher/content_selected.svg
+        data/images/waffles/content_launcher/folder.svg
+        data/images/waffles/content_launcher/image.svg
+        data/images/waffles/content_launcher/image_selected.svg
+        data/images/waffles/content_launcher/next.svg
+        data/images/waffles/content_launcher/next_selected.svg
+        data/images/waffles/content_launcher/pdf.svg
+        data/images/waffles/content_launcher/pdf_selected.svg
+        data/images/waffles/content_launcher/playlist.svg
+        data/images/waffles/content_launcher/search.svg
+        data/images/waffles/content_launcher/search_selected.svg
+        data/images/waffles/content_launcher/video.svg
+        data/images/waffles/content_launcher/video_selected.svg
+        data/images/waffles/content_launcher/weblink.svg
+        data/images/waffles/content_launcher/weblink_selected.svg
         data/images/waffles/quick_menu/content.svg
         data/images/waffles/quick_menu/content_disabled.svg
         data/images/waffles/quick_menu/whiteboard.svg

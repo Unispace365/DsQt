@@ -376,6 +376,109 @@ resource database, and platform ID together. If the expected platform is absent,
 correct the configuration or connect to the correct Bridge; do not modify the
 schema or author duplicate platform content to accommodate the mismatch.
 
+### Configure and replace launcher visuals
+
+`DsContentLauncher` owns browsing, search, row activation, scrolling, dragging,
+the docked keyboard, close/reopen, and blocking input to underlying content.
+Its default header and row are exported as `DsLauncherHeader` and
+`DsLauncherRow`; `DsLauncherIcon` supplies the tinted SVG visual.
+
+Appearance defaults come from `app_settings`, under `[waffles.launcher]`.
+Load the containing TOML file through `engine.extra.app_settings`, as with the
+other Waffles settings. Set values before creating the launcher; restart the
+application after editing TOML. Ordinary QML property assignments override them.
+
+| TOML key | Launcher property | Default |
+| --- | --- | --- |
+| `title` | `title` | `"Content Launcher"` |
+| `width`, `height` | `viewerWidth`, `viewerHeight` | `453`, `762` design units |
+| `fontFamily` | `fontFamily` | `"Roboto"` |
+| `textScale` | `textScale` | `1.0` |
+| `rowHeight` | `rowHeight` | `52` design units, minimum requested row height |
+| `contentTabVisible`, `searchTabVisible` | Same names | `true`, `true` |
+| `iconDirectory` | `iconDirectory` | Empty: use bundled SVGs |
+| `icons` table | `iconOverrides` | Empty map of icon name to URL |
+
+TOML dimensions pass through `DsTheme.dp()`. QML dimension properties use
+logical pixels; use `DsTheme.dp()` explicitly when assigning them. `textScale`
+multiplies launcher text sizes (minimum effective scale `0.5`), in addition to
+the overall theme `uiScale`. Headers and rows grow for text and long labels
+elide within their available width. Provide enough panel height for results
+and the keyboard. Shared loading/empty-state messages and the keyboard retain
+their own typography.
+
+Tab visibility controls the buttons only. `viewMode`, including its default
+`"content"`, and `stage.showLauncher("content" | "search")` remain available.
+Hiding a tab does not restrict content or disable that mode.
+
+```toml
+[waffles.launcher]
+title = "Explore"
+width = 520
+height = 820
+textScale = 1.25
+rowHeight = 64
+icons.search = "%APP%/data/images/brand/search.svg"
+```
+
+All 19 standard launcher SVGs are bundled with Waffles. Individual icon
+overrides take precedence, then `iconDirectory`, then the bundled directory.
+A custom directory should contain the complete set; a missing custom asset
+does not silently fall back. `iconSource(name)` resolves these sources,
+including environment tokens. The stage's separate reopen button uses the
+bundled Content icon; override `stage.launcherButtonIcon` with a URL if needed.
+
+For a different design, set `headerComponent` and/or `rowComponent` on the
+launcher. Each must create an `Item` with an `implicitHeight`; the launcher
+assigns its width and height. Declare the following properties with defaults,
+**not `required`**, because the loader supplies bindings after creation:
+
+| Visual | Properties supplied by the launcher | Behavior contract |
+| --- | --- | --- |
+| Header | `property var launcher: null` | Emit `viewModeRequested(string mode)` with `"content"` or `"search"`. The host retains header dragging. |
+| Row | `property var launcher: null`, `property var entry: null`, `property bool selected: false` | Draw the item. The host handles taps for library, current-playlist, and search rows; custom rows need no tap handler. |
+
+These properties are optional for a purely decorative visual. Bindings stay
+current when launcher properties or row data change. Guard the initial null
+values. Header buttons may handle input to emit mode requests; keep row
+visuals free of input-grabbing controls to preserve the host's row gestures.
+
+```qml
+DsContentLauncher {
+    // stage/model/openRequested are wired as in the standard integration above.
+    title: qsTr("Explore")
+    textScale: 1.25
+    headerComponent: Component {
+        DsLauncherHeader {} // Or an Item implementing the header contract above.
+    }
+    rowComponent: Component {
+        Rectangle {
+            id: row
+            property var launcher: null
+            property var entry: null
+            property bool selected: false
+            implicitHeight: Math.max(DsTheme.dp(64), label.implicitHeight + DsTheme.dp(24))
+            color: selected ? DsTheme.selectedSurface : "transparent"
+            Text {
+                id: label
+                anchors.fill: parent
+                anchors.margins: DsTheme.dp(12)
+                text: row.entry ? row.entry.title : ""
+                color: row.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
+                font.family: row.launcher ? row.launcher.fontFamily : "Roboto"
+                font.pixelSize: row.launcher ? row.launcher.fontSize(18) : DsTheme.dp(18)
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+    }
+}
+```
+
+Appearance settings do not change the Bridge content contract. Configure
+content types, search filters, browse/open policy, and routing in
+`waffles_content.toml` and the application adapter.
+
 ## 5. Register templates and handle hotspots
 
 Register the application's QML Components by renderer name, then let the adapter
@@ -683,6 +786,7 @@ does not replace this connection.
 
 | Setting or property | Consumer | Purpose / status |
 | --- | --- | --- |
+| `[waffles.launcher]` | DsQt | Launcher title, dimensions, typography, tab visibility, and icons. |
 | `[waffles.theme]` | DsQt | Colors, glass, and `uiScale` for interface controls. |
 | `[waffles.viewer]` | DsQt | Viewer size limits, initial dimensions, and open/close animation. |
 | `[waffles.fullscreen]` | DsQt | Fullscreen margins and scrim appearance. |
@@ -697,8 +801,8 @@ does not replace this connection.
 
 Use [theming and settings](waffles-tour/glass-and-theming.html) for detailed
 values. Deploy the application's required icons and fonts as well as the QML
-modules. Standard media/window controls, quick-menu icons, and Roboto are bundled with
-DsQt; application launcher and legacy assets still resolve under `%APP%`.
+modules. Standard media/window controls, launcher and quick-menu icons, and Roboto
+are bundled with DsQt; custom overrides and legacy assets may still use `%APP%`.
 
 ## 9. Verify the integrated application
 

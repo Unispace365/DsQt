@@ -1,10 +1,34 @@
 # Waffles backlog
 
 Reconciled against DsQt `af/waffle-glass` and the local ECPresenter integration on
-October 12, 2026, with the pre-PR follow-up below updated October 15.
+October 12, 2026, with the pre-PR follow-up updated October 15 and launcher
+configuration added November 10.
 Completed code is distinct from application integration and
 device acceptance. See the [overview](waffles-overview.md) and
 [implementation guide](waffles-implementation-guide.md).
+
+## Launcher configuration — November 10, 2026
+
+The launcher now reads appearance defaults from `[waffles.launcher]`, supports
+per-instance overrides and replacement header/row visuals, and bundles its 19
+standard SVGs. The host retains row activation, dragging, and input blocking,
+including pinch gestures beginning on a custom header over a locked PDF.
+See [launcher customization](waffles-implementation-guide.md#configure-and-replace-launcher-visuals).
+
+The focused Qt 6.12.0 MSVC x64 Release regression run passed **98 cases, zero
+failed or skipped**, covering settings, assets, text bounds, default/custom
+visual interactions, search and keyboard, close/reopen, and panel hover/click/PDF
+blocking. Windows D3D11 rendering checks passed at normal and 175% launcher text
+scale; screenshots were inspected. DsQt and ECPresenter Release builds passed
+using an isolated DsQt install. The shared install was not updated.
+
+QML lint completed with ten dynamic-property type-resolution warnings. Test
+logs include Qt Virtual Keyboard teardown warnings and the expected absence of
+RHI rendering in software input tests; the Windows render check also reports a
+desktop window-size constraint. ECPresenter configuration warns about an
+unlinked optional TouchEngine plugin. These warnings remain recorded; live
+Bridge content, physical multi-touch, and a live ECPresenter run are not covered
+by this focused validation. The full-suite results below are historical.
 
 ## Pre-PR follow-up — October 14–15, 2026
 
@@ -27,7 +51,7 @@ the older application-planning item numbers below are a separate list.
 | 12 | PDF pinch minimum size | Fixed locally. Pinches cannot shrink the page below fit-to-frame size, preserving aspect ratio; subsequent zoom-in and existing locked/unlocked pinch behavior pass. |
 | 13 | Locked PDF frame blocks input underneath | Existing implementation verified by new mouse/touch margin checks, including clicks, drags, and wheel events. No additional production input layer was needed. |
 
-**Latest local validation:** the Qt 6.12 MSVC x64 Release playlist suite completed
+**October 15 local validation:** the Qt 6.12 MSVC x64 Release playlist suite completed
 in 172 seconds on October 15: **300 passed, zero failed, zero skipped**. The
 fullscreen-scrim wheel/pinch regression and single-finger dismissal check pass;
 all 51 focused panel input checks pass. All seven earlier regression cases and
@@ -55,14 +79,14 @@ open.
 | Capability | Owner and implementation |
 | --- | --- |
 | Stage and media windows | DsQt Waffles: named layers, draggable/resizable viewers, fullscreen lifecycle, media controls, and cross-layer glass. |
-| Content launcher | Waffles supplies browsing, breadcrumbs, loaded-tree search, filters, and keyboard UI. Bridge supplies the exported `DsContentLauncherModel`. |
+| Content launcher | Waffles supplies browsing, breadcrumbs, loaded-tree search, filters, keyboard UI, configurable appearance, and replaceable header/row visuals with retained interaction. Bridge supplies the exported `DsContentLauncherModel`. |
 | Configurable content contract | Bridge reads multiple type IDs, fields, browse/open policies, filters, playlist roles, timing, and renderer mappings from `waffles_content.toml` in `app_settings`. ProjectCloner supplies starter settings. |
 | Presentations | Waffles: `DsPlaylistViewer`, ambient timing, manual navigation, cut/fade/slide transitions, component registry, and `PresentationController`. |
 | Pause | Built-in templates pause video and animated images, including custom-layout backgrounds. Navigation and hotspots remain active; resume honors autoplay. Custom renderers implement the `paused` contract. |
 | Custom layouts and hotspots | Bridge resolves frame/media/link data; Waffles renders positions, backgrounds, gestures, and hotspot signals. Explicit frame selection is strict; an empty setting enables aspect matching. |
 | Quick menu | Core: Qt 6.12 Canvas2D circular rendering, reveal/selection animation, highlighting, selection signals, and timed closing. Application code supplies activation and actions. |
 | Whiteboard | Waffles: Canvas Painter drawing, multi-touch pen/highlighter/eraser, colors/sizes, history, clear, backgrounds, and PNG export. |
-| Shared assets | Waffles bundles Roboto, media controls, whiteboard controls, and all 14 standard window-control SVGs. Deploy app menu/launcher assets and the window icons still used by legacy `qml/ux` wrappers. |
+| Shared assets | Waffles bundles Roboto, media controls, whiteboard controls, and all 14 standard window-control SVGs. Standard quick-menu and launcher icons are also bundled. Deploy custom overrides and the window icons still used by legacy `qml/ux` wrappers. |
 | Build and exports | Qt 6.12 requirements, CI module selection, Cloner template presets, and direct Bridge adapter import are aligned. Current main is merged and TouchEngine is enabled. |
 | Content state and recovery | Core provides media load/error status and retry. Waffles supplies the Figma-based `DsContentState` in media windows and slide templates, visible missing-frame feedback, and launcher loading/empty-folder states. |
 | Deployment checks | The installed package exports its optional feature dependencies and capture include path. ProjectCloner/ECPresenter import optional Touch controls and initialize WebEngine. `Tools/ValidateWafflesDeployment.ps1` checks installed runtime files, settings names, and app SVG assets. |

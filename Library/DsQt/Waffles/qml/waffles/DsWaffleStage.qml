@@ -84,6 +84,7 @@ Item {
     // Show a small floating button on the stage to summon the launcher when it has been
     // hidden via its close button. Apps that don't want it can set this to false.
     property bool launcherButtonVisible: true
+    property url launcherButtonIcon: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg"
 
     // Floating virtual keyboard (for text entry over non-launcher viewers, e.g. web). Toggled by
     // the web controls' keyboard button (DsMediaControls). Hosted on modal3 so it floats above
@@ -453,7 +454,7 @@ Item {
             anchors.centerIn: parent
             width: 36
             height: 36
-            source: Ds.env.expandUrl("%APP%/data/images/waffles/content_launcher/content.svg")
+            source: wafflesRoot.launcherButtonIcon
             preferredRendererType: VectorImage.CurveRenderer
             layer.enabled: true
             layer.effect: MultiEffect {

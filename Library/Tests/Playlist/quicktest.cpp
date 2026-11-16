@@ -14,6 +14,7 @@
 #include <core/dsQmlApplicationEngine.h>
 #include <core/dsQmlEnvironment.h>
 #include <ui/dsQmlClusterManager.h>
+#include <settings/dsSettings.h>
 #include <memory>
 
 Q_IMPORT_QML_PLUGIN(Dsqt_WafflesPlugin)
@@ -280,11 +281,61 @@ class PlaylistTest : public QObject {
         QTest::qWait(300);
     }
 
-    void createPanelScene(const QString &type, bool overPdf = false) {
+    void createPanelScene(const QString &type, bool overPdf = false, bool customLauncher = false) {
         createMediaScene({}, {}, overPdf); QVERIFY(view);
         auto mediaViewer = visualChild(view.get(), "pdfViewer"); QVERIFY(mediaViewer);
         mediaViewer->setProperty("contentLocked", true);
         mediaViewer->setVisible(overPdf);
+        const QString panelType = type == "launcher-custom" ? "launcher" : type;
+        QByteArray launcherVisuals;
+        if (customLauncher || type == "launcher-custom") launcherVisuals = R"(
+            headerComponent: Component {
+                Item {
+                    id: customHeader; objectName: "customLauncherHeader"
+                    property var launcher: null
+                    signal viewModeRequested(string mode)
+                    implicitHeight: 130
+                    Text {
+                        anchors.top: parent.top; anchors.topMargin: 28
+                        anchors.left: parent.left; anchors.leftMargin: 24
+                        text: customHeader.launcher ? customHeader.launcher.title : ""
+                        color: "white"
+                    }
+                    Row {
+                        x: 24; y: 80; spacing: 14
+                        Repeater {
+                            model: ["Content", "Search"]
+                            delegate: Rectangle {
+                                required property string modelData
+                                property string label: modelData
+                                width: 130; height: 46; color: "#31556b"
+                                Text { anchors.centerIn: parent; text: parent.label; color: "white" }
+                                TapHandler {
+                                    gesturePolicy: TapHandler.ReleaseWithinBounds
+                                    onTapped: customHeader.viewModeRequested(parent.label.toLowerCase())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            rowComponent: Component {
+                Rectangle {
+                    id: customRow; objectName: "customLauncherRow"
+                    property var launcher: null
+                    property var entry: null
+                    property bool selected: false
+                    implicitHeight: 64; color: "#253848"
+                    Text {
+                        anchors.fill: parent; anchors.margins: 12
+                        text: customRow.entry ? customRow.entry.title : ""
+                        font.pixelSize: customRow.launcher ? customRow.launcher.fontSize(14) : 14
+                        color: "white"; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                    }
+                    // No input handler: activation must remain in DsContentLauncher.
+                }
+            }
+        )";
         const QMap<QString, QByteArray> panels = {
             {"launcher", R"(
                 DsContentLauncher {
@@ -293,6 +344,7 @@ class PlaylistTest : public QObject {
                     stage: null; model: adapter; glassEnabled: false
                     Component.onCompleted: { x = 100; y = 20 }
                     onOpenRequested: host.actions++
+        )" + launcherVisuals + R"(
                 }
             )"},
             {"presentation", R"(
@@ -365,7 +417,7 @@ class PlaylistTest : public QObject {
                 }
             )"}
         };
-        QVERIFY(panels.contains(type));
+        QVERIFY(panels.contains(panelType));
         QQmlComponent component(&engine);
         component.setData(R"(
             import QtQuick
@@ -401,7 +453,7 @@ class PlaylistTest : public QObject {
                     function back() { host.actions++ }
                     function setSearchFilter(filter) { searchKinds = filter.kinds; searchTypeUids = filter.typeUids }
                 }
-        )" + panels.value(type) + "\n}", QUrl("qrc:/panel-input-regression.qml"));
+        )" + panels.value(panelType) + "\n}", QUrl("qrc:/panel-input-regression.qml"));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
         auto host = qobject_cast<QQuickItem *>(component.createWithInitialProperties({
             {"asset", QUrl::fromLocalFile(QStringLiteral(DSQT_TEST_ASSET_DIR) + "/media/earth.gif")},
@@ -2176,6 +2228,8 @@ private slots:
         QTest::addColumn<QString>("type");
         QTest::addColumn<QPoint>("position");
         QTest::newRow("launcher-header") << QString("launcher") << QPoint(120,35);
+        QTest::newRow("launcher-custom-header") << QString("launcher-custom") << QPoint(120,35);
+        QTest::newRow("launcher-custom-row") << QString("launcher-custom") << QPoint(280,220);
         QTest::newRow("launcher-row") << QString("launcher") << QPoint(280,220);
         QTest::newRow("launcher-close") << QString("launcher") << QPoint(300,430);
         QTest::newRow("presentation-bar") << QString("presentation") << QPoint(300,220);
@@ -2210,6 +2264,7 @@ private slots:
         QTest::addColumn<bool>("touch");
         const QList<QPair<QString,QPoint>> targets = {
             {"launcher",{120,35}}, {"launcher",{280,220}}, {"launcher",{300,430}},
+            {"launcher-custom",{120,35}}, {"launcher-custom",{280,220}}, {"launcher-custom",{300,430}},
             {"presentation",{300,220}}, {"presentation",{150,220}},
             {"fullscreen",{320,190}}, {"fullscreen",{100,220}},
             {"keyboard",{180,120}}, {"keyboard",{474,122}},
@@ -2234,6 +2289,7 @@ private slots:
         QTest::addColumn<QString>("type");
         QTest::addColumn<QPoint>("position");
         QTest::newRow("launcher") << QString("launcher") << QPoint(250,110);
+        QTest::newRow("launcher-custom") << QString("launcher-custom") << QPoint(250,110);
         QTest::newRow("presentation") << QString("presentation") << QPoint(300,220);
         QTest::newRow("fullscreen") << QString("fullscreen") << QPoint(320,190);
         QTest::newRow("keyboard") << QString("keyboard") << QPoint(260,120);
@@ -2308,10 +2364,164 @@ private slots:
         QVERIFY(panel->x() > initial.x()+20);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
-    void launcherStillOpensRowsAndScrolls_data() { stageSelectsCustomViewerByStackingOrder_data(); }
-    void launcherStillOpensRowsAndScrolls() {
-        QFETCH(bool, touch);
+
+    void launcherConfigurationFromToml() {
+        QTemporaryFile settingsFile(QCoreApplication::applicationDirPath() + "/launcher-XXXXXX.toml");
+        QVERIFY(settingsFile.open());
+        QVERIFY(settingsFile.write(R"(
+[waffles.launcher]
+title = "Configured library"
+width = 510
+height = 820
+fontFamily = "Segoe UI"
+textScale = 1.5
+rowHeight = 70
+contentTabVisible = false
+searchTabVisible = true
+iconDirectory = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/"
+[waffles.launcher.icons]
+search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg"
+)") > 0);
+        settingsFile.close();
+        dsqt::Settings::add("app_settings");
+        auto settings = dsqt::Settings::instance().settingsFile("app_settings");
+        QVERIFY(settings);
+        struct RestoreSettings {
+            dsqt::SettingsFile *settings;
+            QStringList previousFiles;
+            QStringList previousPaths;
+            ~RestoreSettings() {
+                settings->setExtraFiles(previousFiles);
+                dsqt::Settings::instance().setSearchPaths(previousPaths);
+                settings->reload();
+            }
+        } restore{settings, settings->extraFiles(), dsqt::Settings::instance().searchPaths()};
+        dsqt::Settings::instance().setSearchPaths({QCoreApplication::applicationDirPath()});
+        settings->setExtraFiles({settingsFile.fileName()});
+        settings->reload();
+        QCOMPARE(settings->getString("waffles.launcher.title").toString(), "Configured library");
+
+        createView("DsContentLauncher", "({stage:null,glassEnabled:false})"); QVERIFY(view);
+        QCOMPARE(view->property("title").toString(), "Configured library");
+        QCOMPARE(view->property("viewerWidth").toReal(), 510);
+        QCOMPARE(view->property("viewerHeight").toReal(), 820);
+        QCOMPARE(view->property("fontFamily").toString(), "Segoe UI");
+        QCOMPARE(view->property("textScale").toReal(), 1.5);
+        QCOMPARE(view->property("rowHeight").toReal(), 70);
+        QVERIFY(!view->property("contentTabVisible").toBool());
+        QVERIFY(view->property("searchTabVisible").toBool());
+        QVERIFY(!itemWithProperty(view.get(), "label", "Content"));
+        QVERIFY(itemWithProperty(view.get(), "label", "Search"));
+        QCOMPARE(evaluate("view.iconSource('search')").toString(),
+                 "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg");
+        QCOMPARE(evaluate("view.iconSource('folder')").toString(),
+                 "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/folder.svg");
+        // Instance values override settings and continue to update the loaded visual.
+        evaluate("view.title='Instance library'; view.textScale=2; view.contentTabVisible=true; view.searchTabVisible=false");
+        QTRY_COMPARE(visualChild(view.get(), "launcherTitle")->property("text").toString(), "Instance library");
+        QTRY_VERIFY(itemWithProperty(view.get(), "label", "Content"));
+        QVERIFY(!itemWithProperty(view.get(), "label", "Search"));
+        QCOMPARE(evaluate("view.fontSize(14)").toInt(), 28);
+        evaluate("view.searchTabVisible=true");
+        QTRY_VERIFY(itemWithProperty(view.get(), "label", "Search"));
+    }
+
+    void launcherBundledAssetsAndTextBounds_data() {
+        QTest::addColumn<double>("textScale");
+        QTest::newRow("default") << 1.0;
+        QTest::newRow("large") << 1.75;
+    }
+    void launcherBundledAssetsAndTextBounds() {
+        QFETCH(double, textScale);
         createPanelScene("launcher"); QVERIFY(view);
+        window.resize(640, 940); view->setHeight(940);
+        auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
+        panel->setProperty("viewerWidth", 453);
+        panel->setProperty("viewerHeight", 840);
+        panel->setProperty("textScale", textScale);
+        engine.globalObject().setProperty("launcher", engine.newQObject(panel));
+        QCOMPARE(panel->property("title").toString(), "Content Launcher");
+        for (const QString &name : {"back", "back_pressed", "close", "content", "content_selected",
+                "folder", "image", "image_selected", "next", "next_selected", "pdf", "pdf_selected",
+                "playlist", "search", "search_selected", "video", "video_selected", "weblink", "weblink_selected"}) {
+            const auto source = evaluate("launcher.iconSource('" + name + "')").toString();
+            QVERIFY(source.startsWith("qrc:/qt/qml/Dsqt/Waffles/"));
+            QVERIFY2(QFile::exists(source.mid(3)), qPrintable(source));
+        }
+        QTest::qWait(100);
+        auto title = visualChild(panel, "launcherTitle"); QVERIFY(title);
+        auto rowTitle = visualChild(panel, "launcherRowTitle"); QVERIFY(rowTitle);
+        auto contentTab = itemWithProperty(panel, "label", "Content"); QVERIFY(contentTab);
+        auto searchTab = itemWithProperty(panel, "label", "Search"); QVERIFY(searchTab);
+        for (auto item : {title, rowTitle, contentTab, searchTab}) {
+            const auto bounds = item->mapRectToItem(panel, item->boundingRect());
+            QVERIFY2(bounds.left() >= 0 && bounds.right() <= panel->width() + 1, qPrintable(item->objectName()));
+            QVERIFY(bounds.top() >= 0 && bounds.bottom() <= panel->height());
+        }
+        QCOMPARE(title->property("font").value<QFont>().pixelSize(), qRound(32 * textScale));
+        QCOMPARE(rowTitle->property("font").value<QFont>().pixelSize(), qRound(14 * textScale));
+        const auto snapshots = qEnvironmentVariable("DSQT_LAUNCHER_SNAPSHOT_DIR");
+        if (!snapshots.isEmpty()) {
+            QTest::qWait(500);
+            QVERIFY(window.grabWindow().save(snapshots + "/launcher-" + QTest::currentDataTag() + ".png"));
+        }
+        clickAt(centerOf(searchTab), false);
+        QTRY_COMPARE(panel->property("viewMode").toString(), "search");
+        QTest::qWait(350);
+        auto field = visualChild(panel, "launcherSearchField"); QVERIFY(field);
+        QVERIFY(field->height() >= field->property("font").value<QFont>().pixelSize());
+        const auto fieldBounds = field->mapRectToItem(panel, field->boundingRect());
+        QVERIFY(fieldBounds.left() >= 0 && fieldBounds.right() <= panel->width());
+        if (!snapshots.isEmpty())
+            QVERIFY(window.grabWindow().save(snapshots + "/launcher-search-" + QTest::currentDataTag() + ".png"));
+        engine.globalObject().setProperty("launcher", QJSValue());
+    }
+
+    void launcherReplacementRowsKeepNavigation_data() { launcherStillOpensRowsAndScrolls_data(); }
+    void launcherReplacementRowsKeepNavigation() {
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
+        auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
+        window.resize(640, 900); view->setHeight(900);
+        panel->setProperty("viewerHeight", 762);
+        auto host = visualChild(view.get(), "panelHost"); QVERIFY(host);
+        auto adapter = host->findChild<QObject *>("launcherAdapter"); QVERIFY(adapter);
+        engine.globalObject().setProperty("adapter", engine.newQObject(adapter));
+        engine.globalObject().setProperty("launcher", engine.newQObject(panel));
+        evaluate("adapter.displayedItems=[{title:'Folder',kind:'folder',hasChildren:true,thumbnail:''}]");
+        QTest::qWait(50);
+        auto row = itemWithProperty(panel, "text", "Folder"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QCOMPARE(host->property("actions").toInt(), 1);
+        // Current playlist uses the same row contract.
+        evaluate("adapter.currentPlaylist={title:'Current',kind:'playlist',hasChildren:true,thumbnail:''}");
+        QTest::qWait(50);
+        row = itemWithProperty(panel, "text", "Current"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QCOMPARE(host->property("actions").toInt(), 2);
+        // Search-folder activation switches to content and calls the same adapter.
+        evaluate("launcher.viewMode='search'");
+        QTest::qWait(350);
+        row = itemWithProperty(panel, "text", "Folder"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QTRY_COMPARE(panel->property("viewMode").toString(), "content");
+        QCOMPARE(host->property("actions").toInt(), 3);
+        QCOMPARE(view->property("underneath").toInt(), 0);
+        engine.globalObject().setProperty("adapter", QJSValue());
+        engine.globalObject().setProperty("launcher", QJSValue());
+    }
+
+    void launcherStillOpensRowsAndScrolls_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::addColumn<bool>("custom");
+        for (bool touch : {false, true})
+            for (bool custom : {false, true})
+                QTest::newRow(qPrintable(QString("%1-%2").arg(touch ? "touch" : "mouse")
+                    .arg(custom ? "custom" : "default"))) << touch << custom;
+    }
+    void launcherStillOpensRowsAndScrolls() {
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         auto host = visualChild(view.get(), "panelHost"); QVERIFY(host);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         clickAt(QPoint(280,220), touch);
@@ -2326,10 +2536,10 @@ private slots:
         QCOMPARE(host->property("actions").toInt(), 1);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
-    void launcherSearchStillWorks_data() { stageSelectsCustomViewerByStackingOrder_data(); }
+    void launcherSearchStillWorks_data() { launcherStillOpensRowsAndScrolls_data(); }
     void launcherSearchStillWorks() {
-        QFETCH(bool, touch);
-        createPanelScene("launcher"); QVERIFY(view);
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         window.resize(640,900); view->setHeight(900);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         panel->setProperty("viewerHeight", 762);
@@ -2378,15 +2588,18 @@ private slots:
         QTest::addColumn<bool>("touch");
         QTest::addColumn<bool>("search");
         QTest::addColumn<int>("part");
+        QTest::addColumn<bool>("custom");
         for (bool touch : {false, true})
             for (bool search : {false, true})
                 for (int part : {-1, 0, 1})
-                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(touch ? "touch" : "mouse")
-                        .arg(search ? "search" : "content").arg(part))) << touch << search << part;
+                    for (bool custom : {false, true})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3-%4").arg(touch ? "touch" : "mouse")
+                        .arg(search ? "search" : "content").arg(part).arg(custom ? "custom" : "default")))
+                        << touch << search << part << custom;
     }
     void launcherCloseButtonWorks() {
-        QFETCH(bool, touch); QFETCH(bool, search); QFETCH(int, part);
-        createPanelScene("launcher"); QVERIFY(view);
+        QFETCH(bool, touch); QFETCH(bool, search); QFETCH(int, part); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         if (search) {
             auto tab = itemWithProperty(panel, "label", "Search"); QVERIFY(tab);
