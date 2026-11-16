@@ -2629,12 +2629,18 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         auto handle = visualChild(toolbar, "whiteboardDragHandle"); QVERIFY(handle);
         QTRY_VERIFY(qAbs(toolbar->x() + toolbar->width() + 32 - board->width()) < 1);
         QTRY_VERIFY(qAbs(toolbar->y() + toolbar->height()/2 - board->height()/2) < 1);
+        auto handleBackground = qvariant_cast<QObject *>(handle->property("background"));
+        QVERIFY(handleBackground);
+        const QColor restingFill = handleBackground->property("color").value<QColor>();
         const auto initial = toolbar->position();
         dragAt(centerOf(handle), QPoint(-50,-20), touch);
         QVERIFY(qAbs(toolbar->x() - (initial.x() - 200)) < 5);
         QVERIFY(qAbs(toolbar->y() - (initial.y() - 80)) < 5);
         QVERIFY(!board->property("hasDrawing").toBool());
         QVERIFY(!board->property("drawing").toBool());
+        QTRY_VERIFY(!handle->property("down").toBool());
+        if (!touch) QTest::mouseMove(&window, centerOf(handle), 20);
+        QCOMPARE(handleBackground->property("color").value<QColor>(), restingFill);
         const auto moved = toolbar->position();
         board->setProperty("shown", false);
         board->setProperty("shown", true);
