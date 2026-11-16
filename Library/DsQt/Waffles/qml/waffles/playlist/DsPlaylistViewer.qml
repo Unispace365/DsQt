@@ -60,6 +60,8 @@ Item {
     opacity: 0
     Behavior on opacity { NumberAnimation { duration: pv.fadeMs; easing.type: Easing.InOutQuad } }
     function dismiss() {
+        const exitMs = pv._front.beginExit();
+        pv.fadeMs = Math.max(pv.fadeMs, exitMs);
         pv._dismissing = true;
         advanceTimer.stop();
         pv.opacity = 0;                // Behavior fades out
@@ -89,6 +91,7 @@ Item {
     // --- Two slots (front shows current; back receives the incoming slide during a transition). ---
     property Item _front: slotA
     property Item _back:  slotB
+    property real _effectiveTransitionDuration: pv.transitionDuration
     property bool _transitioning: false
     property bool _initialized: false
 
@@ -98,6 +101,11 @@ Item {
         height: pv.height
         property var slideData: null
         property bool slotActive: false
+        readonly property Item templateItem: templateLoader.status === Loader.Ready ? templateLoader.item : null
+        function beginExit() {
+            return slot.templateItem && typeof slot.templateItem.beginExit === "function"
+                ? Math.max(0, Number(slot.templateItem.beginExit()) || 0) : 0;
+        }
         Loader {
             id: templateLoader
             anchors.fill: parent
@@ -108,6 +116,9 @@ Item {
                 if ("active" in item) item.active = Qt.binding(() => pv.visible && slot.slotActive && !pv._dismissing);
                 if ("paused" in item) item.paused = Qt.binding(() => pv.paused);
                 if ("playbackSuspended" in item) item.playbackSuspended = Qt.binding(() => pv.playbackSuspended);
+                if ("remainingSeconds" in item) item.remainingSeconds = Qt.binding(() =>
+                    slot === pv._front && advanceTimer.running
+                        ? Math.max(0, advanceTimer.interval / 1000 - pv._advanceElapsed) : -1);
             }
         }
         Connections {
@@ -130,10 +141,10 @@ Item {
     ParallelAnimation {
         id: transAnim
         property var pendingDone: null
-        NumberAnimation { id: aBackX;  target: null; property: "x";       duration: pv.transitionDuration; easing.type: Easing.InOutQuad }
-        NumberAnimation { id: aBackO;  target: null; property: "opacity"; duration: pv.transitionDuration }
-        NumberAnimation { id: aFrontX; target: null; property: "x";       duration: pv.transitionDuration; easing.type: Easing.InOutQuad }
-        NumberAnimation { id: aFrontO; target: null; property: "opacity"; duration: pv.transitionDuration }
+        NumberAnimation { id: aBackX;  target: null; property: "x";       duration: pv._effectiveTransitionDuration; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: aBackO;  target: null; property: "opacity"; duration: pv._effectiveTransitionDuration }
+        NumberAnimation { id: aFrontX; target: null; property: "x";       duration: pv._effectiveTransitionDuration; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: aFrontO; target: null; property: "opacity"; duration: pv._effectiveTransitionDuration }
         onFinished: { let cb = transAnim.pendingDone; transAnim.pendingDone = null; if (cb) cb(); }
     }
 
@@ -158,11 +169,14 @@ Item {
         if (!slide) return;
         if (pv._transitioning) { transAnim.stop(); pv._finishTransition(); }   // snap to finish, then go
 
-        const name = pv._transitionName(slide);
+        advanceTimer.stop();
+        const exitMs = pv._front.beginExit();
+        const name = exitMs > 0 ? "fade" : pv._transitionName(slide);
+        pv._effectiveTransitionDuration = Math.max(pv.transitionDuration, exitMs);
         pv._back.slideData = slide;
         pv._back.slotActive = true;
 
-        if (name === "none" || !pv.visible || pv.transitionDuration <= 0) {
+        if (name === "none" || !pv.visible || pv._effectiveTransitionDuration <= 0) {
             pv._back.z = 1; pv._front.z = 0;   // incoming on top, swap instantly
             pv._back.opacity = 1; pv._back.x = 0;
             pv._finishTransition();
@@ -227,15 +241,23 @@ Item {
 
     // --- Advance engine ---
     property real fallbackHold: 8
+    property real _advanceElapsed: 0
+    FrameAnimation {
+        running: advanceTimer.running
+        onTriggered: pv._advanceElapsed += frameTime
+    }
     Timer {
         id: advanceTimer
         repeat: false
         interval: Math.max(1, (pv.currentSlide && pv.currentSlide.holdTime > 0
-                                ? pv.currentSlide.holdTime : pv.fallbackHold)) * 1000
+                                ? pv.currentSlide.holdTime : pv.fallbackHold),
+                           pv._front.templateItem && "minimumHoldSeconds" in pv._front.templateItem
+                                ? pv._front.templateItem.minimumHoldSeconds : 0) * 1000
         onTriggered: pv.next()
     }
     function _restartAdvance() {
         advanceTimer.stop();
+        pv._advanceElapsed = 0;
         if (!pv._dismissing && pv.ambient && pv.visible && !pv.paused && !pv.playbackSuspended && pv.count > 1 && pv.currentSlide)
             advanceTimer.start();
     }

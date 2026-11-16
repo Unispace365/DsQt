@@ -487,17 +487,20 @@ map configured Bridge type IDs to those Components:
 ```qml
 Component { id: mediaTemplate; DsMediaTemplate {} }
 Component { id: customLayoutTemplate; DsCustomLayoutTemplate {} }
+Component { id: particleTextTemplate; DsParticleTextTemplate {} }
 
 DsWaffleStage {
     playlistTemplateByTypeUid: contentModel.templateComponents({
         media: mediaTemplate,
-        customLayout: customLayoutTemplate
+        customLayout: customLayoutTemplate,
+        particleText: particleTextTemplate
     })
 }
 ```
 
 The `[waffles.content.templates."TYPE_UID"]` tables select `renderer = "media"`
-or `"customLayout"`. Additional renderer names need a corresponding application
+or `"customLayout"`; the existing Particle Text type can select `"particleText"`.
+Additional renderer names need a corresponding application
 Component. The settings do not load arbitrary QML filenames. Existing applications
 can still assign `playlistTemplateByTypeUid` directly.
 
@@ -903,3 +906,79 @@ on hold. Application-schema adoption and device acceptance remain delivery work.
 Consult the reconciled [backlog](waffles-backlog.md) for ownership and status. Use the
 [Source Tour](waffles-tour/index.html) for deeper component details and the
 [installer guide](articles/installer_guide.md) for packaging.
+
+## Fluid particles and Particle Text
+
+`DsFluidParticleField` is a reusable native Qt Quick item. A periodic 2D fluid grid
+uses semi-Lagrangian velocity advection and pressure projection; particles follow
+the field. Batched scene-graph geometry renders small, colored particles. The
+solver has no per-particle QML objects or JavaScript updates and uses Qt Quick's
+default hardware backend. Stop `running` to freeze progress. Hidden/minimized
+windows stop the simulation clock automatically.
+
+`DsParticleBackground` uses `DsShaderParticleField`, a separate GPU renderer.
+Static seed buffers are uploaded on creation and changes to count or item size; each frame
+updates time and appearance uniforms. Seeds fill one connected 3D volume, weighted toward periodic currents with a populated background;
+shader advection and domain warping gather particles into dense curling currents
+with wisps between them. The overscanned domain recirculates continuously, with
+boundary fades hiding individual particle recycling. Indexed quads use four
+vertices and six 16-bit indices per particle, reducing repeated vertex work.
+A fixed camera projects near/far movement with perspective, particle-size changes,
+and distance shading. The fragment shader keeps the individual specks small.
+This is procedural murmuration motion, rather than a neighbour-based boids or
+physical fluid simulation. Qt Shader Tools
+compiles the shaders for Qt Quick's hardware backends. A software backend displays
+only the flat base. Hidden/minimized windows and `running: false` freeze the clock.
+
+`DsParticleBackground` reads `[waffles.particles]` from app settings:
+`backgroundColor`, `colors` (a list of QColor strings), `particleCount`,
+`particleSize` (stage design pixels), `flowSpeed`, `brightness`, and
+`colorTransitionSeconds`, `depthStrength`, and `swarmScale`. Defaults are 450,000
+particles, size 1.2, speed 0.5, brightness 1.0, eight seconds per colour step,
+depth strength 1.35, and swarm scale 1.15. `flowSpeed` controls collective travel
+and local motion: 0 freezes it, 0.25 is quarter speed, 0.5 is half speed (the
+default), and 1.0 is the previous pace. The range is 0–4 and non-finite values
+are ignored. Colour-transition timing is independent. `depthStrength` (0–2) controls perspective and distance shading;
+zero gives an orthographic view. `swarmScale` (0.25–2.5) controls flow-structure
+size. Counts clamp to 100–1,000,000;
+transition times clamp to 0.05–3,600 seconds. Invalid/empty palettes use white.
+Periodic material colours travel with the deforming volume, keeping moving regions
+coherent through the connected currents and smooth transitions through the
+palette in list order. Colour timing is independent of motion speed. A single
+colour stays constant. `animated: false` hides/stops particles and preserves the
+flat base. Particle Text continues to use `DsFluidParticleField` independently.
+
+`DsParticleTextTemplate` uses a separate field on an opaque background and reads
+`slide.record.particle_text`. Register its Component against the application's
+Particle Text type ID; the downstream-demo type is `ScCWZMV8UNbx`.
+Settings under `[waffles.particleText]` include background, palette, count, size,
+flow speed, and brightness controls plus
+`textColor`, `fontFamily`, `fontPixelSize` (maximum size), `formationSeconds`,
+`dissolveSeconds`, and `dissolveLeadSeconds`. Properties can override settings
+per instance. Text wraps and shrinks to fit. Shaped glyph clusters preserve
+ligatures/combining marks. Fully formed glyphs use filled display-resolution
+masks rather than sparse particle coverage.
+
+Every activation randomizes glyph start/completion times. `formationSeconds`
+is the total message deadline, never multiplied by character count. Pause and
+playback suspension freeze progress. Ambient hold reserves at least formation
+plus the configured lead. A positive `dissolveLeadSeconds` starts release that
+many seconds before scheduled advancement; zero waits for exit/navigation.
+
+Playlist templates may optionally implement `beginExit()` returning remaining
+exit milliseconds, `remainingSeconds` for ambient timing (-1 for manual/paused),
+and `minimumHoldSeconds`. `DsPlaylistViewer` reveals the incoming slide
+immediately and retains an outgoing template for at least its requested exit
+time, crossfading it on top. Particle Text therefore dissolves into its own
+fluid scene while the next slide appears. Its background is opaque while active;
+the entire outgoing layer fades during transition. Rapid navigation completes
+the old handoff before starting the next one. Templates without these optional
+hooks retain their existing transition and hold behavior.
+
+Particle text is implemented independently from the canonical CMS package:
+registering it does not add fields/types to a deployed Bridge schema.
+
+Consuming applications must use a DsQt build containing these components. An
+older registry package cannot supply newly added QML types; publish a matching
+package before switching an application from a local development prefix back
+to a registry preset.

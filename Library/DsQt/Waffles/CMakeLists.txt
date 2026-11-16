@@ -9,6 +9,7 @@ find_package(Qt6 6.12
         Qml
         Quick
         CanvasPainter
+        ShaderTools
 )
 
 # WebEngine and Pdf can have different versions from the base Qt SDK.
@@ -36,6 +37,10 @@ qt_add_qml_module(Waffles
     OUTPUT_TARGETS WafflesTargets
     DEPENDENCIES TARGET Core
     SOURCES
+        particles/dsShaderParticleField.h
+        particles/dsShaderParticleField.cpp
+        particles/dsFluidParticleField.h
+        particles/dsFluidParticleField.cpp
         capture/dsCaptureSource.h
         capture/dsCaptureSource.cpp
         capture/dsCaptureSession.h
@@ -63,6 +68,8 @@ qt_add_qml_module(Waffles
         qml/waffles/whiteboard/DsWhiteboard.qml
         qml/ux/TopOuterControls.qml
         qml/waffles/DsController.qml
+        qml/waffles/DsParticleBackground.qml
+        qml/waffles/playlist/DsParticleTextTemplate.qml
         qml/waffles/DsContentState.qml
         qml/waffles/DsGlassBackground.qml
         qml/waffles/DsTheme.qml
@@ -170,6 +177,27 @@ qt_add_qml_module(Waffles
         data/images/waffles/media/volume.svg
 )
 
+qt_add_shaders(Waffles "dsqt_waffles_particles"
+    PREFIX "/Dsqt/Waffles"
+    BATCHABLE
+    FILES
+        shaders/particleField.vert
+        shaders/particleField.frag
+    OUTPUT_TARGETS WafflesShaderTargets
+)
+# Keep compiled shaders in the QML resource archive retained by installed plugins.
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.vert.qsb"
+    PROPERTIES QT_RESOURCE_ALIAS "shaders/particleField.vert.qsb")
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.frag.qsb"
+    PROPERTIES QT_RESOURCE_ALIAS "shaders/particleField.frag.qsb")
+qt_target_qml_sources(Waffles
+    RESOURCES
+        "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.vert.qsb"
+        "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.frag.qsb"
+)
+list(APPEND WafflesTargets ${WafflesShaderTargets})
 set(WafflesTargets ${WafflesTargets} PARENT_SCOPE)
 
 target_link_libraries(Waffles PUBLIC
@@ -193,6 +221,7 @@ target_include_directories(Waffles
         # Subdirectories needed for Qt's metatype system to find headers
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/whiteboard>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/capture>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/particles>
         
         # After installation: use installed location
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
