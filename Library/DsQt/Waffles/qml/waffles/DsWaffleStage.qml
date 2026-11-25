@@ -57,6 +57,38 @@ Item {
     property var _fsController: null
 
     // --- Ambient Playlist
+    // A single visible particle field owns the shared flow clock at a time.
+    property Item particleBackground: null
+    readonly property bool particleBackgroundSuspended: _particleFlowOwner !== null
+    property var _particleFlowOwner: null
+    property var _particleFlowState: ({})
+    property Item _particleBackgroundHome: null
+    function acquireParticleFlow(owner) {
+        if (wafflesRoot._particleFlowOwner && wafflesRoot._particleFlowOwner !== owner)
+            return null;
+        const state = wafflesRoot.particleBackground
+            ? wafflesRoot.particleBackground.field.flowState() : wafflesRoot._particleFlowState;
+        wafflesRoot._particleFlowOwner = owner;
+        const bg = wafflesRoot.particleBackground;
+        if (bg && "flowOwner" in bg) {
+            if (!wafflesRoot._particleBackgroundHome) wafflesRoot._particleBackgroundHome = bg.parent;
+            bg.flowOwner = owner;
+            bg.parent = owner;
+        }
+        return state;
+    }
+    function releaseParticleFlow(owner, state) {
+        if (wafflesRoot._particleFlowOwner !== owner) return;
+        wafflesRoot._particleFlowState = state;
+        const bg = wafflesRoot.particleBackground;
+        if (bg && "flowOwner" in bg) {
+            bg.parent = wafflesRoot._particleBackgroundHome;
+            bg.flowOwner = null;
+        } else if (bg) {
+            bg.field.restoreFlowState(state);
+        }
+        wafflesRoot._particleFlowOwner = null;
+    }
     property var _ambientPlaylist: null
     readonly property bool ambientShown: _ambientPlaylist !== null
     readonly property bool foregroundPlaybackSuspended: _foregroundPlaybackSuspended
@@ -973,6 +1005,7 @@ Item {
             "transitionDuration": (props && props.transitionDuration !== undefined) ? props.transitionDuration : wafflesRoot.playlistTransitionDuration
         };
         let ambientInst = wafflesRoot.playlistViewer.createObject(layer, p);
+        if (ambientInst && "templateStage" in ambientInst) ambientInst.templateStage = wafflesRoot;
         if (!ambientInst) {
             console.warn("showAmbient: failed to create playlist viewer");
             wafflesRoot._ambientPlaylist = oldAmbientViewer;                 // creation failed — keep the old
@@ -1003,7 +1036,16 @@ Item {
 
         const viewer = wafflesRoot._ambientPlaylist;
         viewer.paused = true;
-        viewer.opacity = 0; // Existing Behavior animates the fade.
+        if (typeof viewer.prepareDismiss === "function" && typeof viewer.dismissalReady === "function") {
+            viewer.dismissalReady.connect(function () {
+                if (wafflesRoot._ambientPlaylist !== viewer) return;
+                wafflesRoot._ambientFadeFinished = true;
+                wafflesRoot._finishAmbientClose();
+            });
+            viewer.prepareDismiss();
+            return;
+        }
+        viewer.opacity = 0; // Custom viewers retain their own opacity behavior.
 
         ambientCloseTimer.interval = viewer.fadeMs + 50;
         ambientCloseTimer.start();
@@ -1072,6 +1114,7 @@ Item {
             "transitionDuration": (props && props.transitionDuration !== undefined) ? props.transitionDuration : wafflesRoot.playlistTransitionDuration
         };
         let inst = wafflesRoot.playlistViewer.createObject(layer, p);
+        if (inst && "templateStage" in inst) inst.templateStage = wafflesRoot;
         if (!inst) {
             console.warn("openPlaylist: failed to create playlist viewer");
             wafflesRoot._activePlaylist = oldViewer;                 // creation failed — keep the old

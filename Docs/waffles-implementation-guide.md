@@ -934,10 +934,10 @@ only the flat base. Hidden/minimized windows and `running: false` freeze the clo
 `backgroundColor`, `colors` (a list of QColor strings), `particleCount`,
 `particleSize` (stage design pixels), `flowSpeed`, `brightness`, and
 `colorTransitionSeconds`, `depthStrength`, and `swarmScale`. Defaults are 450,000
-particles, size 1.2, speed 0.5, brightness 1.0, eight seconds per colour step,
+particles, size 1.2, speed 0.12, brightness 1.0, eight seconds per colour step,
 depth strength 1.35, and swarm scale 1.15. `flowSpeed` controls collective travel
-and local motion: 0 freezes it, 0.25 is quarter speed, 0.5 is half speed (the
-default), and 1.0 is the previous pace. The range is 0–4 and non-finite values
+and local motion: 0 freezes it, 0.12 is the slow default, 0.25 is quarter speed,
+and 1.0 is the original pace. The range is 0–4 and non-finite values
 are ignored. Colour-transition timing is independent. `depthStrength` (0–2) controls perspective and distance shading;
 zero gives an orthographic view. `swarmScale` (0.25–2.5) controls flow-structure
 size. Counts clamp to 100–1,000,000;
@@ -946,23 +946,93 @@ Periodic material colours travel with the deforming volume, keeping moving regio
 coherent through the connected currents and smooth transitions through the
 palette in list order. Colour timing is independent of motion speed. A single
 colour stays constant. `animated: false` hides/stops particles and preserves the
-flat base. Particle Text continues to use `DsFluidParticleField` independently.
+flat base. Particle Text uses the same `DsShaderParticleField` renderer, palette,
+particle size, speed and depth settings. Gathering and release curve along the
+native current before settling into filled, crisp glyphs.
 
-`DsParticleTextTemplate` uses a separate field on an opaque background and reads
+`DsParticleTextTemplate` forms text in an opaque particle field and reads
 `slide.record.particle_text`. Register its Component against the application's
 Particle Text type ID; the downstream-demo type is `ScCWZMV8UNbx`.
-Settings under `[waffles.particleText]` include background, palette, count, size,
-flow speed, and brightness controls plus
-`textColor`, `fontFamily`, `fontPixelSize` (maximum size), `formationSeconds`,
-`dissolveSeconds`, and `dissolveLeadSeconds`. Properties can override settings
+Appearance comes from `[waffles.particles]`. Settings under
+`[waffles.particleText]` include `textColor`, `fontFamily`, `fontPixelSize` (maximum size),
+`formationDelaySeconds` (0), `formationSeconds`,
+`dissolveSeconds`, `dissolveLeadSeconds`, `solidFillEnabled` (true),
+`solidFillStart` (0.75), `solidFillEnd` (1.0), and `particleDensity` (1.0). Properties can override settings
 per instance. Text wraps and shrinks to fit. Shaped glyph clusters preserve
-ligatures/combining marks. Fully formed glyphs use filled display-resolution
-masks rather than sparse particle coverage.
+ligatures/combining marks. By default, a display-resolution glyph mask fades in
+between 75% and 100% of each letter's formation, with the recruited particles
+fading out by the same amount. Set `solidFillEnabled = false` to keep the letters
+made of particles throughout their hold. The thresholds are fractions of each
+letter's progress, clamped to 0-1; reversed values are used in ascending order,
+and equal values switch instantly. Non-finite values are ignored. These settings
+can change while paused without restarting formation, the flow clock or recruitment.
+They do not change the formation deadline or dissolve duration. Formation borrows existing seeds from
+near the letters. The budget is 1.25 times `particleDensity` times glyph ink area
+divided by particle size squared, capped at 65,536 and half the field for very
+small particle counts. `particleDensity` is a letter-only multiplier: 0.5 recruits
+half the particles, 2 doubles them, and 4 quadruples them until a cap is reached.
+The range is 0.1-16; non-finite values are ignored. Changing density rebuilds
+recruitment once, including while paused, without restarting formation or the
+flow clock. It does not increase total field count or alter sprite size. It is
+independent of field density above that safety limit. The remaining seeds retain
+their native paths, palette, size and clock throughout formation and hold. Only
+borrowed seeds gather and dissolve; no second particle population is spawned.
+Each recruited seed receives a destination from spatially stratified glyph ink.
+Small regions receive slightly randomized points inside the outline, including
+subpixel positions at high densities. Balanced spatial matching pairs nearby
+borrowers and destinations without reusing a small set of landing points. Thin
+strokes and counters retain their shaped outlines. Target generation and matching
+run only when recruitment changes; gathering and release retain the native GPU current.
+`textParticleBudget` and `recruitedParticleCount` expose the budget and active
+assignment count on `DsShaderParticleField`; `meanRecruitmentDistance` reports
+the average pickup-to-target distance in design pixels. Recruitment runs once when geometry
+changes in C++; per-frame flow and gathering remain on the GPU.
+
+Particle setup reuses deterministic seed data (at most one million four-float
+seeds, about 16 MB), up to 64 MiB of prepared glyph payloads and up to 16 MiB
+of destination templates. Layout/destination caches also have entry limits and
+use least-recently-used eviction. Live fields retain their own referenced data;
+transient copies and GPU geometry are additional to these CPU cache budgets.
+Keys include text, font, text colour, item dimensions, device pixel ratio and
+font-database generation; destination keys also include the glyph and effective
+quota. Font-database changes invalidate cached text data. The caches are
+process-local and synchronized; graphics resources are not shared across windows.
+
+Nearby particle selection and spatial matching always use the current flow.
+Existing meshes are reused when only recruitment changes, updating old/new
+borrower targets rather than regenerating the full field. `form()` refreshes
+random letter timings while reusing prepared outlines/masks. `setupStatistics()`
+reports layout/seed/destination hits, stage timings, mesh reuse and cache payload
+sizes for diagnostics. `clearSetupCaches()` clears shared CPU entries; active
+fields keep their referenced data until the next invalidation or activation.
+
+Set `DsWaffleStage.particleBackground` to the background component and bind that
+component's `suspended` to the stage's `particleBackgroundSuspended`. With
+`DsParticleBackground`, the stage leases the actual persistent field and its
+isolated render layer to one Particle Text instance at a time. Its visual parent
+moves into the template while object ownership stays with the background; after
+the letters dissolve, the same field returns home. Motion/palette clocks and
+native particle buffers remain intact. Entry and close do not fade that shared
+field to black. The template stays opaque while releasing its letters.
+Consecutive Particle Text slides in one playlist reuse the renderer, dissolve
+old letters, and form the latest requested text. Other incoming templates retain
+their normal transitions. Idle dismissal waits for release and the wake gesture.
+Standalone Particle Text also works without a stage; stages with a custom
+background that lacks shared-field support retain the clock-handoff fallback.
+
+`formationDelaySeconds` adds a flow-only wait before the random letter timing
+begins. It defaults to 0 and clamps to 0-300 seconds; direct C++ non-finite
+values are ignored (the template normalizes non-finite settings to 0). No
+particles gather and no solid glyph mask appears during the wait. The wait is
+captured when `form()` runs, so changing this setting affects the next activation.
+Pause, playback suspension and hidden/minimized playback freeze the wait. A
+flow-clock handoff does not consume the remaining wait. Navigating away during
+the wait cancels it immediately, without a letter dissolve.
 
 Every activation randomizes glyph start/completion times. `formationSeconds`
-is the total message deadline, never multiplied by character count. Pause and
-playback suspension freeze progress. Ambient hold reserves at least formation
-plus the configured lead. A positive `dissolveLeadSeconds` starts release that
+is the entire message's gathering duration after the delay, never multiplied by
+character count. Pause and playback suspension freeze progress. Ambient hold
+reserves at least delay plus formation plus the configured lead. A positive `dissolveLeadSeconds` starts release that
 many seconds before scheduled advancement; zero waits for exit/navigation.
 
 Playlist templates may optionally implement `beginExit()` returning remaining
