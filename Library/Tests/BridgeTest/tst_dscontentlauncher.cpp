@@ -55,7 +55,60 @@ private:
     }
 
 private slots:
-
+    // Opt-in local CMS fixtures: ordinary CI remains independent of machine content.
+    void figmaLocalCmsVisuals() {
+        const auto fixturePath=qEnvironmentVariable("DSQT_FIGMA_FIXTURES");
+        if(fixturePath.isEmpty()) QSKIP("Set DSQT_FIGMA_FIXTURES for the local CMS visual run");
+        QFile file(fixturePath); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto document=QJsonDocument::fromJson(file.readAll()); QVERIFY(document.isObject());
+        settings->setExtraFiles({qEnvironmentVariable("DSQT_FIGMA_CONTENT"),qEnvironmentVariable("DSQT_FIGMA_SETTINGS")});
+        createModel(); QVERIFY(model);
+        engine->globalObject().setProperty("fixture",engine->toScriptValue(document.toVariant()));
+        evaluate("var slides=model.slidesFor(fixture.playlists[0]).concat(model.slidesFor(fixture.playlists[1]));");
+        QCOMPARE(evaluate("slides.length").toInt(),12);
+        evaluate("slides.push({uid:'particle-video',typeUid:'Fa904b832fe1',media:fixture.video,record:{effect:'particles',autoplay:true,loop:true,volume:0}});");
+        const QMap<QString,QString> types={{"galleryGrid","DsGalleryGridTemplate"},{"carousel","DsCarouselTemplate"},
+            {"baseballCards","DsBaseballCardsTemplate"},{"caseStudy","DsCaseStudyTemplate"},{"agenda","DsAgendaTemplate"},
+            {"collections","DsCollectionsTemplate"},{"message","DsMessageTemplate"},{"logoMedia","DsLogoMediaTemplate"},
+            {"customLayout","DsCustomLayoutTemplate"},{"media","DsMediaTemplate"},{"particleText","DsParticleTextTemplate"}};
+        QQuickWindow window; window.setColor(Qt::black); window.resize(1280,720); window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto output=qEnvironmentVariable("DSQT_FIGMA_VISUAL_DIR"); QVERIFY(QDir().mkpath(output));
+        for(const auto size : {QSize(1280,720),QSize(1600,540)}) {
+            window.resize(size);
+            for(int i=0;i<13;++i) {
+                const auto slide=evaluate(QString("slides[%1]").arg(i));
+                const auto renderer=evaluate(QString("(model.templateDefinitions[slides[%1].typeUid]||{}).renderer").arg(i)).toString();
+                QVERIFY2(types.contains(renderer),qPrintable(renderer));
+                QQmlComponent component(engine.get()); component.loadFromModule("Dsqt.Waffles",types[renderer]);
+                QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+                std::unique_ptr<QQuickItem> item(qobject_cast<QQuickItem *>(component.createWithInitialProperties({{"slide",slide.toVariant()}})));
+                QVERIFY2(item,qPrintable(component.errorString()));
+                QQmlEngine::setObjectOwnership(item.get(),QQmlEngine::CppOwnership);
+                item->setParentItem(window.contentItem()); item->setSize(size);
+                engine->globalObject().setProperty("templateView",engine->newQObject(item.get()));
+                QTest::qWait(renderer=="logoMedia" ? 3300 : 450);
+                const auto image=window.grabWindow(); QVERIFY(!image.isNull());
+                const auto name=QString("%1-%2-%3.png").arg(size.width()).arg(i,2,10,QChar('0')).arg(renderer);
+                QVERIFY(image.save(QDir(output).filePath(name)));
+                if(renderer=="logoMedia" && i==12) {
+                    auto field=item->findChild<QObject *>("particleMediaField"); QVERIFY(field);
+                    QCOMPARE(field->property("phase").toInt(),2);
+                    item->setProperty("paused",true); QTest::qWait(120);
+                    QVERIFY(!field->property("running").toBool());
+                    item->setProperty("paused",false); QTRY_VERIFY(field->property("running").toBool());
+                    QVERIFY(QMetaObject::invokeMethod(item.get(),"beginExit"));
+                    QCOMPARE(field->property("phase").toInt(),3);
+                }
+                if(renderer=="collections") {
+                    evaluate("templateView.toggleCollection(templateView.items[0],0)");
+                    // The renderer emits requests; stage integration is covered separately.
+                }
+                engine->globalObject().setProperty("templateView",QJSValue());
+                item.reset(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+            }
+        }
+    }
     void figmaTemplateSlotsAndSupportingAssets() {
         createModel(); QVERIFY(model);
         evaluate(R"(

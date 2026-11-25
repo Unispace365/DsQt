@@ -79,6 +79,20 @@ qt_add_qml_module(Waffles
         qml/waffles/DsWaffleStage.qml
         qml/waffles/media_viewer/DsControlSet.qml
         qml/waffles/media_viewer/DsTitledMediaViewer.qml
+        qml/waffles/playlist/DsTemplateFrame.qml
+        qml/waffles/playlist/DsTemplateCard.qml
+        qml/waffles/playlist/DsTemplateMediaTile.qml
+        qml/waffles/playlist/DsTemplateAssetPanel.qml
+        qml/waffles/playlist/DsBaseballCard.qml
+        qml/waffles/playlist/DsCarouselCard.qml
+        qml/waffles/playlist/DsGalleryGridTemplate.qml
+        qml/waffles/playlist/DsCarouselTemplate.qml
+        qml/waffles/playlist/DsBaseballCardsTemplate.qml
+        qml/waffles/playlist/DsCaseStudyTemplate.qml
+        qml/waffles/playlist/DsAgendaTemplate.qml
+        qml/waffles/playlist/DsCollectionsTemplate.qml
+        qml/waffles/playlist/DsMessageTemplate.qml
+        qml/waffles/playlist/DsLogoMediaTemplate.qml
         qml/waffles/playlist/DsParticleMedia.qml
         qml/waffles/playlist/DsMediaTemplate.qml
         qml/waffles/playlist/DsCustomLayoutTemplate.qml
@@ -98,6 +112,12 @@ qt_add_qml_module(Waffles
         qml/ui/DsPdfViewer.qml
 
     RESOURCES
+        data/images/waffles/templates/flip.svg
+        data/images/waffles/templates/assets.svg
+        data/images/waffles/templates/link.svg
+        data/images/waffles/templates/close.svg
+        data/images/waffles/templates/previous.svg
+        data/images/waffles/templates/next.svg
         data/images/waffles/content_launcher/back.svg
         data/images/waffles/content_launcher/back_pressed.svg
         data/images/waffles/content_launcher/close.svg

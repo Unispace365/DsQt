@@ -56,6 +56,7 @@ Item {
     // A slide template may emit playlistRequested(item, record, or uid) for a presentation link.
     signal playlistRequested(var target)
     signal contentRequested(var target)
+    signal mediaRequested(var item, var placement)
     focus: true
 
     // --- Enter/exit crossfade (the WHOLE viewer's opacity, independent of the per-slide
@@ -193,6 +194,10 @@ Item {
             function onContentRequested(target) {
                 if (slot.slotActive && pv.visible && !pv._dismissing)
                     pv.contentRequested(target);
+            }
+            function onMediaRequested(item, placement) {
+                if (slot.slotActive && pv.visible && !pv._dismissing)
+                    pv.mediaRequested(item, placement);
             }
             function onPlaylistRequested(target) {
                 if (slot.slotActive && pv.visible && !pv._dismissing)

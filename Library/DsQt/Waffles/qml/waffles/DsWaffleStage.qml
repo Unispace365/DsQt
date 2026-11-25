@@ -109,6 +109,40 @@ Item {
     // Templates request destinations; the app resolves them without coupling Waffles to Bridge.
     signal playlistRequested(var target)
     signal contentRequested(var target)
+    property var _templateMediaGroups: ({})
+    function openTemplateMedia(item, placement) {
+        const p = placement || {};
+        if (p.closeGroup) {
+            for (const viewer of (wafflesRoot._templateMediaGroups[p.closeGroup] || []))
+                if (viewer) wafflesRoot.closeViewer(viewer);
+            delete wafflesRoot._templateMediaGroups[p.closeGroup];
+            return;
+        }
+        if (!item || !item.media) return;
+        const props = Object.assign({model: {title: item.title || "", media: item.media},
+            stage: wafflesRoot, matchAspectRatio: true, mediaFillMode: Image.PreserveAspectFit,
+            pinchEnabled: true}, p);
+        delete props.collectionUid;
+        // Aspect fitting uses imageWidth, and may otherwise replace the supplied size
+        // with the stage's general floating-viewer default when media finishes loading.
+        if (p.viewerWidth !== undefined) {
+            props.imageWidth = p.viewerWidth;
+            props.webWidth = p.viewerWidth;
+            props.maxWidth = Math.max(1, p.viewerWidth);
+            props.minWidth = Math.min(wafflesRoot.viewerMinWidth, props.maxWidth);
+        }
+        if (p.viewerHeight !== undefined) {
+            props.webHeight = p.viewerHeight;
+            props.maxHeight = Math.max(1, p.viewerHeight);
+            props.minHeight = Math.min(wafflesRoot.viewerMinHeight, props.maxHeight);
+        }
+        const viewer = wafflesRoot.completeViewer(props);
+        if (viewer && p.collectionUid) {
+            const group = wafflesRoot._templateMediaGroups[p.collectionUid] || [];
+            group.push(viewer);
+            wafflesRoot._templateMediaGroups[p.collectionUid] = group;
+        }
+    }
     // Emitted only after successful playback creation, regardless of the navigation source.
     signal playlistOpened(var item, bool ambient)
 
@@ -748,7 +782,7 @@ Item {
             });
     }
 
-    function completeViewer(viewerProps: var) {
+    function completeViewer(viewerProps: var): var {
         if (viewer.status == Component.Ready) {
             // Resolve layer (default "viewer"). The `layer` field is consumed by the stage and
             // stripped before forwarding to createObject so it doesn't try to set a non-existent
@@ -778,10 +812,12 @@ Item {
                 selectViewer(viewerInstance);
                 if (viewerInstance.playEnter)
                     viewerInstance.playEnter();
+                return viewerInstance;
             }
         } else if (viewer.status === Component.Error) {
             console.log("Error loading component:", viewer.errorString());
         }
+        return null;
     }
 
     // Closes a viewer: clears selection if it was selected, plays its exit animation, then
@@ -1006,6 +1042,8 @@ Item {
         };
         let ambientInst = wafflesRoot.playlistViewer.createObject(layer, p);
         if (ambientInst && "templateStage" in ambientInst) ambientInst.templateStage = wafflesRoot;
+        if (ambientInst && ambientInst.mediaRequested)
+            ambientInst.mediaRequested.connect((item, placement) => wafflesRoot.openTemplateMedia(item, placement));
         if (!ambientInst) {
             console.warn("showAmbient: failed to create playlist viewer");
             wafflesRoot._ambientPlaylist = oldAmbientViewer;                 // creation failed — keep the old
@@ -1115,6 +1153,8 @@ Item {
         };
         let inst = wafflesRoot.playlistViewer.createObject(layer, p);
         if (inst && "templateStage" in inst) inst.templateStage = wafflesRoot;
+        if (inst && inst.mediaRequested)
+            inst.mediaRequested.connect((item, placement) => wafflesRoot.openTemplateMedia(item, placement));
         if (!inst) {
             console.warn("openPlaylist: failed to create playlist viewer");
             wafflesRoot._activePlaylist = oldViewer;                 // creation failed — keep the old

@@ -948,13 +948,110 @@ class PlaylistTest : public QObject {
     }
 
 private slots:
-
-
-
-
-
-
-
+    void carouselControllerDoesNotCoverNavigation() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                id: scene; width:4800; height:1620
+                property Item glassBackdrop:null
+                property int accidental:0
+                QtObject { id: fixturePlaylist; property int count:3; property int index:0; property bool paused:true
+                    function next(){scene.accidental++} function prev(){scene.accidental++} }
+                DsCarouselTemplate { anchors.fill:parent; stage:scene
+                    slide:({templateData:{items:[{uid:'a',record:{headline:'One'}},
+                        {uid:'b',record:{headline:'Two'}},{uid:'c',record:{headline:'Three'}}]}}) }
+                PresentationController { objectName:"playlistChrome"; z:2; shown:true; playlist:fixturePlaylist }
+            }
+        )",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create())); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        window.resize(1600,540);view->setParentItem(window.contentItem());
+        view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1./3);
+        auto *next=visualChild(view.get(),"carouselNext");QVERIFY(next);
+        auto *carousel=visualChild(view.get(),"templateCarousel");QVERIFY(carousel);
+        QTest::qWait(100);
+        auto *chrome=visualChild(view.get(),"playlistChrome");QVERIFY(chrome);
+        const auto chromeRect=chrome->mapRectToScene(QRectF(0,-chrome->property("barHeight").toReal()/2,
+            chrome->property("barWidth").toReal(),chrome->property("barHeight").toReal()));
+        QVERIFY(!next->mapRectToScene(next->boundingRect()).intersects(chromeRect));
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),1);
+        QCOMPARE(view->property("accidental").toInt(),0);
+    }
+    void carouselCardNavigation() {
+        createView("DsCarouselTemplate",R"(({slide:{templateData:{items:[
+            {uid:'a',record:{headline:'One'}},{uid:'b',record:{headline:'Two'}},{uid:'c',record:{headline:'Three'}}]}}}))");
+        QVERIFY(view);
+        auto *carousel=visualChild(view.get(),"templateCarousel"); QVERIFY(carousel);
+        auto *next=visualChild(view.get(),"carouselNext"); QVERIFY(next);
+        QTest::qWait(100);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),1);
+        auto *previous=visualChild(view.get(),"carouselPrevious"); QVERIFY(previous);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(previous));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),0);
+    }
+    void templateMediaStageGroups() {
+        createView("DsWaffleStage", "({launcher:null,launcherButtonVisible:false,glassEnabled:false,viewerExitAnimation:0})");
+        QVERIFY(view);
+        evaluate("view.openTemplateMedia({title:'Photo',media:{type:'image',filepath:imageUrl}},{collectionUid:'group',viewerWidth:180,viewerHeight:120,x:20,y:20})");
+        QCOMPARE(evaluate("view._templateMediaGroups.group.length").toInt(),1);
+        QVERIFY(evaluate("view._templateMediaGroups.group[0].model.media.filepath===imageUrl").toBool());
+        QTRY_VERIFY(evaluate("view._templateMediaGroups.group[0].viewerWidth<=180 && view._templateMediaGroups.group[0].viewerHeight<=120").toBool());
+        QPointer<QObject> opened=evaluate("view._templateMediaGroups.group[0]").toQObject();
+        QVERIFY(opened);
+        evaluate("view.openTemplateMedia(null,{closeGroup:'group'})");
+        QVERIFY(evaluate("view._templateMediaGroups.group===undefined").toBool());
+        QTRY_VERIFY(opened.isNull());
+    }
+    void particleMediaVideoAndMenuPerformance();
+    void figmaTemplatesLoad_data() {
+        QTest::addColumn<QString>("type");
+        for (const auto &name : {"DsGalleryGridTemplate","DsCarouselTemplate","DsBaseballCardsTemplate",
+                                "DsCaseStudyTemplate","DsAgendaTemplate","DsCollectionsTemplate",
+                                "DsMessageTemplate","DsLogoMediaTemplate"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+    void figmaTemplatesLoad() {
+        QFETCH(QString,type);
+        createView(type,R"(({slide:{uid:'fixture',record:{headline:'Template heading',sub_headline:'Subheading',
+            text:'Welcome',effect:'solid'},templateData:{headline:'Template heading',items:[],cards:[],mediaItems:[]}}}))");
+        QVERIFY(view);
+        view->setSize({1600,900}); QCoreApplication::processEvents();
+        if (const auto area=visualChild(view.get(),"templateContentArea")) {
+            QVERIFY(area->width()>0); QVERIFY(area->height()>0);
+            QVERIFY(area->y()+area->height()<=view->height()+1);
+        }
+        view->setSize({1600,540}); QCoreApplication::processEvents();
+        QVERIFY(view->width()>0);
+    }
+    void figmaCardFlipAndMediaRequest() {
+        createView("DsBaseballCard",R"(({unit:.4,item:{uid:'card',title:'Person',
+            record:{card_headline:'Person',headline:'Back',card_body:'**Biography**'},media:{type:'image',filepath:imageUrl}}}))");
+        QVERIFY(view);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,QPoint(200,100));
+        QTRY_VERIFY(view->property("flipped").toBool());
+        QTRY_COMPARE(view->property("angle").toReal(),180.);
+        QSignalSpy requested(view.get(),SIGNAL(mediaRequested(QVariant)));
+        QVERIFY(requested.isValid());
+        auto *mediaButton=visualChild(view.get(),"baseballCardMedia"); QVERIFY(mediaButton);
+        QVERIFY(mediaButton->isVisible()); QVERIFY(mediaButton->isEnabled());
+        QTest::qWait(50);
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software) {
+            const auto back=window.grabWindow(); QVERIFY(!back.isNull());
+            const auto background=back.pixelColor(0,0); int covered=0;
+            for(int y=0;y<back.height();++y)for(int x=0;x<back.width();++x)
+                if(back.pixelColor(x,y)!=background)++covered;
+            QVERIFY2(covered>back.width()*back.height()*.75,"The flipped card must retain its complete face, not collapse to an edge");
+        }
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(mediaButton));
+        QTRY_COMPARE(requested.count(),1);
+        view->setProperty("flipped",false);
+        QTRY_COMPARE(view->property("angle").toReal(),0.);
+    }
     void particleMediaLimitsAndPause() {
         createView("DsParticleMediaField",R"(({formationSeconds:.08,dissolveSeconds:.08,particleCount:135000,
             particleSize:.8,flockStrength:1}))"); QVERIFY(view);
@@ -969,7 +1066,6 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(view.get(),"dissolve"));
         QTRY_COMPARE(view->property("phase").toInt(),0);
     }
-    void particleMediaVideoAndMenuPerformance();
     void particleMediaTextureRendering();
     void initTestCase() {
         engine.addUrlInterceptor(&assetUrls);
@@ -5431,8 +5527,6 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QVERIFY(!QImage(path).isNull());
     }
 };
-
-
 
 #ifndef Q_MOC_RUN
 void PlaylistTest::particleMediaVideoAndMenuPerformance() {

@@ -1053,9 +1053,37 @@ older registry package cannot supply newly added QML types; publish a matching
 package before switching an application from a local development prefix back
 to a registry preset.
 
-## Particle images and live video
 
-`DsParticleMedia` captures its
+## Figma template renderers and particle media
+
+The Waffles module supplies `DsGalleryGridTemplate`, `DsCarouselTemplate`,
+`DsBaseballCardsTemplate`, `DsCaseStudyTemplate`, `DsAgendaTemplate`,
+`DsCollectionsTemplate`, `DsMessageTemplate`, and `DsLogoMediaTemplate`.
+Register Components by renderer name in `DsContentLauncherModel.templateComponents()`;
+map schema type IDs in `[waffles.content.templates."TYPE_UID"]`. Type IDs stay in the
+application settings, not the renderer implementation. Existing Media, Custom Layout
+and Particle Text registrations continue to work.
+
+`slidesFor()` adds a `templateData` descriptor containing the header, ordered `items`,
+and, for Case Study, independent `cards` and `mediaItems` arrays. Each entry carries
+its UID, title, raw record, media descriptor, local thumbnail, destination, and optional
+`assets`. Configure `slots = { items = "SLOT_UID" }` (or `cards`, `collections`, and
+`media` as appropriate); `assetSlot` selects nested supporting media. This keeps
+record-slot resolution in the Bridge adapter and all visuals independent of Bridge.
+
+All new renderers honor `active`, `paused`, and `playbackSuspended`.
+`DsPlaylistViewer` supplies the optional `stage` context and routes `mediaRequested`
+through the stage to existing floating media viewers. `contentRequested` continues
+through the application's destination resolver. Collections group the viewers they
+open, allowing the collection close control to close that group.
+
+The shared frame, cards, media tiles and asset panel use the Waffles theme. Template
+fonts can be configured with `[waffles.templates] fontFamily = "Roboto"`.
+Missing renderers still use the application's fallback component.
+
+### Particle images and live video
+
+Set the Logo / Media record's `effect` to `particles`. `DsParticleMedia` captures its
 media surface into a bounded GPU texture and `DsParticleMediaField` samples that
 texture in a scene-graph shader. It does not read decoded video frames back to the CPU
 or move individual particles in JavaScript. Geometry changes only when density changes.
