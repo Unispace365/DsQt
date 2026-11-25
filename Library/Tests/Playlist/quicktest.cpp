@@ -5143,7 +5143,51 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
     }
 
 
-
+    void fitViewUsesReactiveWindowSettings() {
+        const QString mainPath=qEnvironmentVariable("DSQT_ECPRESENTER_MAIN");
+        if(mainPath.isEmpty() || qEnvironmentVariableIsEmpty("DSQT_MENU_PERF_DIR"))
+            QSKIP("ECPresenter binding integration requires an explicit source and output directory");
+        QFile main(mainPath); QVERIFY(main.open(QIODevice::ReadOnly));
+        const auto lines=main.readAll().split('\n');
+        QByteArray bindings;
+        for(const auto &line:lines)
+            if(line.trimmed().startsWith("preferredWidth:") || line.trimmed().startsWith("preferredHeight:"))
+                bindings += line + '\n';
+        QVERIFY(bindings.contains("DsSettings.engine?.engine?.window?.width"));
+        QVERIFY(bindings.contains("DsSettings.engine?.engine?.window?.height"));
+        bindings.replace("DsSettings.engine?", "DsSettings.fit_view_window_test?");
+        QTemporaryFile file(qEnvironmentVariable("DSQT_MENU_PERF_DIR")+"/fit-view-settings-XXXXXX.toml");
+        QVERIFY(file.open());
+        QVERIFY(file.write("[engine.window]\nwidth=4800\nheight=1620\n")>0); file.flush();
+        auto &manager=dsqt::Settings::instance();
+        const auto previousPaths=manager.searchPaths();
+        const auto restoreSettings=qScopeGuard([&manager,previousPaths] {
+            dsqt::Settings::forget("fit_view_window_test"); manager.setSearchPaths(previousPaths);
+        });
+        manager.setSearchPaths({qEnvironmentVariable("DSQT_MENU_PERF_DIR")});
+        dsqt::Settings::add("fit_view_window_test",file.fileName());
+        auto *settings=manager.settingsFile("fit_view_window_test"); QVERIFY(settings);
+        QVERIFY(!settings->resolvedFilePaths().isEmpty());
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport Dsqt.Core\nDsFitView { width: 1200; height: 800;"+bindings+"}",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create())); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        QCOMPARE(view->property("preferredWidth").toReal(),4800.0);
+        QCOMPARE(view->property("preferredHeight").toReal(),1620.0);
+        auto *canvas=view->childItems().first();
+        QCOMPARE(canvas->width(),4800.0); QCOMPARE(canvas->height(),1620.0);
+        QCOMPARE(canvas->scale(),0.25);
+        QVERIFY(file.resize(0)); QVERIFY(file.seek(0));
+        QVERIFY(file.write("[engine.window]\nwidth=1920\nheight=1080\n")>0); file.flush(); settings->reload();
+        QTRY_COMPARE(view->property("preferredWidth").toReal(),1920.0);
+        QTRY_COMPARE(view->property("preferredHeight").toReal(),1080.0);
+        QTRY_COMPARE(canvas->width(),1920.0); QTRY_COMPARE(canvas->height(),1080.0);
+        QTRY_COMPARE(canvas->scale(),0.625);
+        view->setWidth(960); view->setHeight(540); QTRY_COMPARE(canvas->scale(),0.5);
+        view.reset();
+    }
 
 
     void particleBatchBoundaryRendering() {
