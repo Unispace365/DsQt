@@ -32,6 +32,10 @@
 #include <limits>
 #include <memory>
 
+#include <QScopeGuard>
+#include <QSGTextureProvider>
+#include <QSGTexture>
+#include <atomic>
 Q_IMPORT_QML_PLUGIN(Dsqt_WafflesPlugin)
 Q_IMPORT_QML_PLUGIN(Dsqt_CorePlugin)
 
@@ -40,7 +44,10 @@ Q_IMPORT_QML_PLUGIN(Dsqt_CorePlugin)
 // environment service; these tests must not start app settings or networking.
 class PlaylistEngine : public dsqt::DsQmlApplicationEngine {
 public:
-    PlaylistEngine() { mQmlEnv = new dsqt::DsQmlEnvironment(this); }
+    PlaylistEngine() {
+        mQmlEnv = new dsqt::DsQmlEnvironment(this);
+        idle()->setIdleTimeout(60000);
+    }
 };
 
 class PlaylistTest : public QObject {
@@ -3071,7 +3078,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         field->setParticleCount(-1); QCOMPARE(field->particleCount(), 100);
         field->setParticleCount(1000000); QCOMPARE(field->particleCount(), 1000000);
         field->setParticleCount(1500000); QCOMPARE(field->particleCount(), 1000000);
-        QCOMPARE(field->flowSpeed(), .5);
+        QCOMPARE(field->flowSpeed(), .12);
         field->setFlowSpeed(.25); QCOMPARE(field->flowSpeed(), .25);
         field->setFlowSpeed(-1); QCOMPARE(field->flowSpeed(), 0.);
         field->setFlowSpeed(10); QCOMPARE(field->flowSpeed(), 4.);
@@ -3110,6 +3117,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("genuine-counters") << QStringLiteral("B8O");
         QTest::newRow("combining-mark") << QString::fromUtf8("e\u0301");
         QTest::newRow("ligature") << QStringLiteral("ffi");
+        QTest::newRow("explicit-lf") << QStringLiteral("AV\nMW");
+        QTest::newRow("explicit-crlf") << QStringLiteral("AV\r\nMW");
+        QTest::newRow("explicit-cr") << QStringLiteral("AV\rMW");
+        QTest::newRow("blank-line") << QStringLiteral("AV\n\nMW");
     }
     void shaderTextMatchesNormalFont() {
         QFETCH(QString,message);
@@ -3127,7 +3138,24 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         field->setRunning(false);QTest::qWait(50);
         const auto actual=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!actual.isNull());
         QImage reference(actual.size(),QImage::Format_RGB32);reference.fill(Qt::black);
-        QTextLayout layout(message,font);
+        QString layoutText=message;
+        layoutText.replace(QStringLiteral("\r\n"),QStringLiteral("\n"));
+        layoutText.replace(QChar('\r'),QChar('\n'));
+        layoutText.replace(QChar('\n'),QChar::LineSeparator);
+        if(message.contains(QChar('\n')) || message.contains(QChar('\r'))) {
+            int low=4,high=font.pixelSize();
+            while(low<high) {
+                const int mid=(low+high+1)/2;QFont candidate=font;candidate.setPixelSize(mid);
+                QTextLayout probe(layoutText,candidate);QTextOption wrap;
+                wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);probe.setTextOption(wrap);
+                probe.beginLayout();qreal h=0;
+                while(true){auto line=probe.createLine();if(!line.isValid())break;
+                    line.setLineWidth(field->width()*.86);h+=line.height();}
+                probe.endLayout();if(h<=field->height()*.72)low=mid;else high=mid-1;
+            }
+            font.setPixelSize(low);
+        }
+        QTextLayout layout(layoutText,font);
         QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         option.setAlignment(Qt::AlignHCenter);layout.setTextOption(option);
         const qreal maxWidth=field->width()*.86;
@@ -3178,8 +3206,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::qWait(250);
         const auto progress=field->glyphCompletion();QVERIFY(!progress.isEmpty());
         QVERIFY(progress.size()>1);
-        QVERIFY(progress.first().toReal()>0 && progress.first().toReal()<1);
-        for(const auto &value:progress)QCOMPARE(value,progress.first());
+        QVERIFY(std::any_of(progress.begin(),progress.end(),[](const QVariant &v){return v.toReal()>0 && v.toReal()<1;}));
+        bool outOfOrder=false;
+        for(int i=1;i<progress.size();++i)outOfOrder|=progress[i].toReal()>progress[i-1].toReal()+.01;
+        QVERIFY2(outOfOrder,"Glyph timing must be randomized rather than reading order");
         field->setRunning(false);
         const auto frozen=field->glyphCompletion();const auto alpha=field->glyphOpacity();
         QTest::qWait(120);QCOMPARE(field->glyphCompletion(),frozen);QCOMPARE(field->glyphOpacity(),alpha);
@@ -3203,14 +3233,13 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         const auto before=field->glyphCompletion().value(0).toReal();
         QVERIFY2(before>=.60 && before<.75,"Capture a partially formed letter before its solid fade starts");
         QVERIFY(field->glyphCompletion().size()>1);
-        for(const auto &value:field->glyphCompletion())QCOMPARE(value.toReal(),before);
-        for(const auto &value:field->glyphOpacity())QCOMPARE(value.toReal(),0.0);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.0);
         field->setRunning(true);
         while(field->glyphCompletion().value(0).toReal()<.83 && deadline.elapsed()<4000)QTest::qWait(10);
         field->setRunning(false);
         const auto during=field->glyphOpacity().value(0).toReal();
         QVERIFY(during>0 && during<1);
-        for(const auto &value:field->glyphOpacity())QCOMPARE(value.toReal(),during);
+
         field->setRunning(true);
         QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1500);
         QCOMPARE(field->glyphOpacity().value(0).toReal(),1.0);
@@ -3225,11 +3254,48 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         const auto releasing=field->glyphCompletion();
         field->setRunning(false);QTest::qWait(100);QCOMPARE(field->glyphCompletion(),releasing);
     }
+    void shaderTextSolidFillSettings() {
+        createView("DsShaderParticleField","({text:'A',particleCount:1000,formationSeconds:2,dissolveSeconds:0.25})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QVERIFY(field->solidFillEnabled());QCOMPARE(field->solidFillStart(),.75);QCOMPARE(field->solidFillEnd(),1.);
+        field->setSolidFillStart(0);field->setSolidFillEnd(0);
+        for(const auto &a:field->glyphOpacity())QCOMPARE(a.toReal(),0.); // Flow is never filled.
+        field->form();
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphCompletion().value(0).toReal()>=.4,3500);
+        field->setRunning(false);
+        const qreal progress=field->glyphCompletion().value(0).toReal();QVERIFY(progress<.8);
+        const auto frozen=field->flowState();const int budget=field->textParticleBudget();
+        QSignalSpy updates(field,&DsShaderParticleField::frameAdvanced);
+        field->setSolidFillStart(.2);field->setSolidFillEnd(.8);
+        const double x=std::clamp((progress-.2)/.6,0.,1.);
+        QVERIFY(std::abs(field->glyphOpacity().value(0).toReal()-x*x*(3-2*x))<.0001);
+        field->setSolidFillStart(.8);field->setSolidFillEnd(.2);
+        QVERIFY(std::abs(field->glyphOpacity().value(0).toReal()-x*x*(3-2*x))<.0001);
+        field->setSolidFillStart(progress+.05);field->setSolidFillEnd(progress+.05);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        field->setSolidFillStart(progress-.05);field->setSolidFillEnd(progress-.05);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),1.);
+        field->setSolidFillEnabled(false);QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        QVERIFY(updates.count()>0);QTest::qWait(60);
+        QCOMPARE(field->flowState(),frozen);QCOMPARE(field->phase(),DsShaderParticleField::Forming);
+        QCOMPARE(field->textParticleBudget(),budget);
+        field->setSolidFillStart(-2);field->setSolidFillEnd(4);
+        QCOMPARE(field->solidFillStart(),0.);QCOMPARE(field->solidFillEnd(),1.);
+        field->setSolidFillStart(std::numeric_limits<double>::quiet_NaN());
+        field->setSolidFillEnd(std::numeric_limits<double>::infinity());
+        QCOMPARE(field->solidFillStart(),0.);QCOMPARE(field->solidFillEnd(),1.);
+        field->setRunning(true);QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,2500);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        field->setSolidFillEnabled(true);QCOMPARE(field->glyphOpacity().value(0).toReal(),1.);
+        field->dissolve();QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,1000);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+    }
+
     void shaderTextShapingDeadline_data() {
         QTest::addColumn<QString>("message");
         QTest::newRow("short") << QStringLiteral("HELLO");
         QTest::newRow("wrapped") << QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-        QTest::newRow("shaped") << QString::fromUtf8("office e\u0301 مرحبا");
+        QTest::newRow("shaped") << QString::fromUtf8("office e\u0301 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â­ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§");
     }
     void shaderTextShapingDeadline() {
         QFETCH(QString,message);
@@ -3243,6 +3309,209 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QCOMPARE(field->phase(),DsShaderParticleField::Forming);
         for(const auto &p:field->glyphOpacity())QCOMPARE(p.toReal(),0.0);
     }
+    void particleFlowClockAndSlowMotion() {
+        createView("DsShaderParticleField","({particleCount:100})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QCOMPARE(field->flowSpeed(),.12);
+        const auto start=field->flowState(); QTest::qWait(250); const auto end=field->flowState();
+        const double elapsed=end["elapsed"].toDouble()-start["elapsed"].toDouble();
+        QVERIFY(elapsed>.1);
+        QVERIFY(std::abs((end["motion"].toDouble()-start["motion"].toDouble())/elapsed-.12)<.001);
+        field->setRunning(false); const auto frozen=field->flowState();
+        QTest::qWait(80);QCOMPARE(field->flowState(),frozen);
+        field->restoreFlowState({{"elapsed",17.0},{"motion",2.04}});
+        QCOMPARE(field->flowState().value("motion").toDouble(),2.04);
+        field->restoreFlowState({{"elapsed",-1.0},{"motion",0.0}});
+        QCOMPARE(field->flowState().value("elapsed").toDouble(),17.0);
+        field->restoreFlowState({{"elapsed",1.0},{"motion",std::numeric_limits<double>::infinity()}});
+        QCOMPARE(field->flowState().value("motion").toDouble(),2.04);
+    }
+
+    void particleBorrowingBudgetUsesInkAndSize() {
+        const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);const auto families=QFontDatabase::applicationFontFamilies(fontId);QVERIFY(!families.isEmpty());
+        createView("DsShaderParticleField","({running:false,text:'FLOW',particleCount:400000,particleSize:3.4})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QFont font=field->font();font.setFamily(families.first());font.setPixelSize(64);field->setFont(font);
+        const int small=field->textParticleBudget();QVERIFY(small>0);
+        field->setParticleCount(1000000);QCOMPARE(field->textParticleBudget(),small);
+        field->setParticleSize(1.7);const int fine=field->textParticleBudget();
+        QVERIFY(fine>=small*3 && fine<=small*4+1);
+        field->setParticleSize(3.4);font.setPixelSize(128);field->setFont(font);
+        QVERIFY(field->textParticleBudget()>small*3);
+        field->setParticleCount(100);QVERIFY(field->textParticleBudget()<=50);
+        field->setText("");QCOMPARE(field->textParticleBudget(),0);
+    }
+
+    void shaderTextUniformFade() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Uniform-driven mask fade requires a hardware renderer");
+        window.setColor(Qt::black);
+        createView("DsShaderParticleField",
+            "({text:'O',particleCount:100,brightness:0,formationSeconds:2,solidFillStart:0,solidFillEnd:1})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->setTextColor(QColor(80,160,240,200));field->form();
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphOpacity().value(0).toReal()>.3,3000);
+        field->setRunning(false);const qreal fill=field->glyphOpacity().value(0).toReal();
+        QVERIFY(fill>.3 && fill<.9);
+        auto maxBlue=[&] {
+            const auto image=window.grabWindow().convertToFormat(QImage::Format_RGB32);int blue=0;
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)blue=std::max(blue,qBlue(image.pixel(x,y)));
+            return blue;
+        };
+        QTest::qWait(50);const double expected=240.*(200./255.)*fill;
+        QVERIFY2(std::abs(maxBlue()-expected)<3,"Partial glyph alpha must match its colored premultiplied mask");
+        view->setOpacity(.5);QTest::qWait(50);
+        QVERIFY2(std::abs(maxBlue()-expected*.5)<3,"The shader fade must preserve inherited item opacity");
+        field->setSolidFillEnabled(false);QTest::qWait(50);QCOMPARE(maxBlue(),0);
+    }
+
+    void particleAsyncPreparationLifecycle() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Asynchronous recruitment is used by the hardware field");
+        window.resize(960,540);
+        createView("DsShaderParticleField","({particleCount:400000,particleSize:3.4,formationDelaySeconds:1.5,formationSeconds:0.3})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        view->setSize({1920,1080});view->setScale(.5);view->setTransformOrigin(QQuickItem::TopLeft);
+        QTest::qWait(250);field->setText("FLOW");field->form();
+        auto ready=[&] {const auto stats=field->setupStatistics();return !stats["preparing"].toBool()
+            && stats["appliedRevision"].toInt()==stats["requestedRevision"].toInt();};
+        QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);
+        auto stats=field->setupStatistics();QVERIFY(stats["preparationError"].toString().isEmpty());
+        QCOMPARE(stats["nativeVertexUploadBytes"].toLongLong(),0);
+        QVERIFY(stats["targetUploadBytes"].toLongLong()<6000000);
+        QVERIFY(stats["waiting"].toBool());QCOMPARE(field->recruitedParticleCount(),0);
+        field->setRunning(false);const auto frozen=field->flowState();
+        for(int change=0;change<6;++change) {
+            field->setText(QString("NEW %1\nTEXT").arg(change));field->form();
+            field->setParticleDensity(1.+change);QTest::qWait(12);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QCOMPARE(field->text(),QString("NEW 5\nTEXT"));
+        QCOMPARE(field->flowState(),frozen);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        QCOMPARE(field->dissolve(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QTest::qWait(250);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QCOMPARE(field->recruitedParticleCount(),0);
+        // Destruction and navigation must not wait for a job or let it publish to the next item.
+        field->setFormationDelaySeconds(0);field->setParticleCount(1000000);field->setRunning(true);
+        field->form();QTest::qWait(20);view.reset();
+        createView("DsShaderParticleField","({text:'NEXT',particleCount:100,formationSeconds:0.1})");
+        auto *next=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(next);next->form();
+        QTRY_COMPARE_WITH_TIMEOUT(next->phase(),DsShaderParticleField::Formed,3000);
+        QTest::qWait(500);QCOMPARE(next->text(),QString("NEXT"));QCOMPARE(next->particleCount(),100);
+    }
+
+    void particleTargetDataLimits() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("GPU target data");
+        createView("DsShaderParticleField","({text:'FLOW',particleCount:400000,particleSize:0.3,particleDensity:16,formationSeconds:0.2})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->form();QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),65536,15000);
+        QVERIFY(field->setupStatistics()["preparationError"].toString().isEmpty());
+        QVERIFY(field->setupStatistics()["targetUploadBytes"].toLongLong()<6000000);
+        field->setRunning(false);const auto still=window.grabWindow();QTest::qWait(50);QCOMPARE(window.grabWindow(),still);
+    }
+
+    void particleFormationDelayClock() {
+        createView("DsShaderParticleField","({text:'WAIT',particleCount:100,formationDelaySeconds:0.45,formationSeconds:0.2,solidFillStart:0,solidFillEnd:0})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);field->form();
+        const auto start=field->elapsedSeconds();QTest::qWait(120);
+        QVERIFY(field->elapsedSeconds()>start);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        QCOMPARE(field->recruitedParticleCount(),0);
+        for(const auto &v:field->glyphCompletion())QCOMPARE(v.toReal(),0.);
+        for(const auto &v:field->glyphOpacity())QCOMPARE(v.toReal(),0.);
+        field->setRunning(false);const auto frozen=field->flowState();QTest::qWait(180);
+        QCOMPARE(field->flowState(),frozen);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        field->restoreFlowState({{"elapsed",100.},{"motion",12.}});
+        QVERIFY(field->setupStatistics()["waiting"].toBool());
+        field->setRunning(true);QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["waiting"].toBool(),1000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,700);
+        field->setFormationDelaySeconds(-1);QCOMPARE(field->formationDelaySeconds(),0.);
+        field->setFormationDelaySeconds(1000);QCOMPARE(field->formationDelaySeconds(),300.);
+        field->setFormationDelaySeconds(std::numeric_limits<double>::quiet_NaN());
+        field->setFormationDelaySeconds(std::numeric_limits<double>::infinity());QCOMPARE(field->formationDelaySeconds(),300.);
+        field->setFormationDelaySeconds(.4);field->form();QTest::qWait(40);
+        QCOMPARE(field->dissolve(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QTest::qWait(500);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+    }
+
+    void particleSetupCacheReuse_data() {
+        QTest::addColumn<int>("count");QTest::newRow("400000")<<400000;QTest::newRow("1000000")<<1000000;
+    }
+
+    void particleSetupCacheReuse() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("Native setup requires GPU rendering");
+        QFETCH(int,count);window.resize(960,540);window.setColor(Qt::black);
+        const int fontId=QFontDatabase::addApplicationFont(QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);QFont font(QFontDatabase::applicationFontFamilies(fontId).first());font.setPixelSize(240);font.setWeight(QFont::Bold);
+        QJsonArray results;QImage coldImage;
+        for(int pass=0;pass<2;++pass) {
+            createView("DsShaderParticleField","({running:false,particleSize:3.4})");
+            auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+            view->setSize({1920,1080});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(.5);
+            field->setParticleCount(count);field->setFont(font);if(pass==0)field->clearSetupCaches();
+            QSignalSpy frames(&window,&QQuickWindow::frameSwapped);QElapsedTimer elapsed;elapsed.start();
+            field->setText("FLOW CACHE");field->form();
+            QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+            QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),15000);
+            const auto stats=field->setupStatistics();
+            results.append(QJsonObject{{"kind",pass?"warm":"cold"},{"entryMs",double(elapsed.elapsed())},{"stages",QJsonObject::fromVariantMap(stats)}});
+            qInfo()<<"Setup cache"<<count<<(pass?"warm":"cold")<<stats;
+            QCOMPARE(stats["seedCacheHit"].toBool(),pass==1);
+            QCOMPARE(stats["layoutMisses"].toInt(),pass?0:1);
+            if(pass==1){QVERIFY(stats["destinationHits"].toInt()>0);QCOMPARE(stats["destinationMisses"].toInt(),0);}
+            else {QCOMPARE(stats["generatedSeeds"].toInt(),count);QVERIFY(stats["destinationMisses"].toInt()>0);}
+            QVERIFY(stats["seedBytes"].toULongLong()<=16000000ULL);
+            QVERIFY(stats["layoutBytes"].toULongLong()<=64*1024*1024ULL);
+            QVERIFY(stats["destinationBytes"].toULongLong()<=16*1024*1024ULL);
+            const auto image=window.grabWindow();if(!pass)coldImage=image;else QCOMPARE(image,coldImage);
+            if(pass) {
+                field->restoreFlowState({{"elapsed",50.},{"motion",6.}});frames.clear();elapsed.restart();field->form();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                const auto replay=field->setupStatistics();QVERIFY(replay["geometryReused"].toBool());
+                QVERIFY(replay["seedCacheHit"].toBool());QCOMPARE(replay["generatedSeeds"].toInt(),0);
+                QCOMPARE(replay["pickupMotion"].toReal(),6.);QCOMPARE(replay["destinationMisses"].toInt(),0);
+                results.append(QJsonObject{{"kind","replay"},{"entryMs",double(elapsed.elapsed())},{"stages",QJsonObject::fromVariantMap(replay)}});
+                const int misses=replay["layoutMisses"].toInt();field->setParticleDensity(2);frames.clear();window.requestUpdate();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                auto changed=field->setupStatistics();QCOMPARE(changed["layoutMisses"].toInt(),misses);
+                QVERIFY(changed["destinationMisses"].toInt()>0);QVERIFY(changed["geometryReused"].toBool());
+                font.setPixelSize(220);field->setFont(font);frames.clear();window.requestUpdate();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                changed=field->setupStatistics();QCOMPARE(changed["layoutMisses"].toInt(),misses+1);
+                QVERIFY(changed["destinationMisses"].toInt()>0);
+            }
+        }
+        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
+        QFile file(dir+QString("/setup-cache-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(QJsonObject{{"count",count},{"passes",results}}).toJson());
+    }
+
+    void particleGlyphCacheInvalidation() {
+        createView("DsShaderParticleField","({running:false,particleCount:100})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);field->clearSetupCaches();
+        QFont font=field->font();font.setPixelSize(32);field->setFont(font);field->setText("CACHE ENTRY");field->form();
+        const int first=field->setupStatistics()["layoutMisses"].toInt();QCOMPARE(first,1);
+        field->form();QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first);
+        view->setSize({700,500});QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first+1);
+        field->setTextColor(Qt::yellow);QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first+2);
+        const int before=field->setupStatistics()["layoutMisses"].toInt();
+        QVERIFY(QMetaObject::invokeMethod(qGuiApp,"fontDatabaseChanged",Qt::DirectConnection));
+        QVERIFY(field->setupStatistics()["layoutMisses"].toInt()>before);
+        for(int i=0;i<40;++i)field->setText(QString("CACHE ENTRY %1").arg(i));
+        QVERIFY(field->setupStatistics()["layoutEntries"].toUInt()<=32);
+        const int end=field->setupStatistics()["layoutMisses"].toInt();field->setText("CACHE ENTRY 0");
+        QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),end+1);
+    }
+
     void particleTextSharesBackgroundDefaults() {
         createView("DsParticleBackground","({})");QVERIFY(view);
         QVariantMap settings;
@@ -3786,6 +4055,24 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             .arg(requested,name).arg(samples.size()).arg(anomalies).arg(blank).arg(missingMarker);
         // A completed diagnostic is not an assertion that no presentation flicker exists.
         QCOMPARE(samples.size(),sampleCount);
+    }
+
+    void particleBatchBoundaryRendering() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Batch geometry requires hardware rendering");
+        const QString output=qEnvironmentVariable("DSQT_MENU_PERF_DIR");
+        if(output.isEmpty()) QSKIP("Boundary captures require an explicit output directory");
+        for(int count:{7999,8000,8001,15999,16000,16001,1000000}) {
+            createView("DsShaderParticleField",QString("({running:false,particleCount:%1,particleSize:2.4})").arg(count));
+            QVERIFY(view); QTest::qWait(150);
+            const auto image=window.grabWindow(); QVERIFY(!image.isNull());
+            int lit=0;
+            for(int y=0;y<image.height();y+=4)
+                for(int x=0;x<image.width();x+=4)
+                    if(image.pixelColor(x,y).red()>10) ++lit;
+            QVERIFY2(lit>50,"Batch boundary must retain a populated particle field");
+            QVERIFY(image.save(output+QString("/boundary-%1.png").arg(count)));
+        }
     }
 
     void quickMenuParticlePerformance() {
