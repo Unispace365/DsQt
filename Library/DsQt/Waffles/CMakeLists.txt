@@ -37,6 +37,8 @@ qt_add_qml_module(Waffles
     OUTPUT_TARGETS WafflesTargets
     DEPENDENCIES TARGET Core
     SOURCES
+        particles/dsParticleMediaField.h
+        particles/dsParticleMediaField.cpp
         particles/dsShaderParticleField.h
         particles/dsShaderParticleField.cpp
         particles/dsFluidParticleField.h
@@ -77,6 +79,7 @@ qt_add_qml_module(Waffles
         qml/waffles/DsWaffleStage.qml
         qml/waffles/media_viewer/DsControlSet.qml
         qml/waffles/media_viewer/DsTitledMediaViewer.qml
+        qml/waffles/playlist/DsParticleMedia.qml
         qml/waffles/playlist/DsMediaTemplate.qml
         qml/waffles/playlist/DsCustomLayoutTemplate.qml
         qml/waffles/playlist/DsCustomLayoutMedia.qml
@@ -181,10 +184,17 @@ qt_add_shaders(Waffles "dsqt_waffles_particles"
     PREFIX "/Dsqt/Waffles"
     BATCHABLE
     FILES
+        shaders/particleMedia.vert
+        shaders/particleMedia.frag
         shaders/particleField.vert
         shaders/particleField.frag
     OUTPUT_TARGETS WafflesShaderTargets
 )
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.vert.qsb" PROPERTIES QT_RESOURCE_ALIAS "shaders/particleMedia.vert.qsb")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.frag.qsb" PROPERTIES QT_RESOURCE_ALIAS "shaders/particleMedia.frag.qsb")
+qt_target_qml_sources(Waffles RESOURCES
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.vert.qsb"
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.frag.qsb")
 # Keep compiled shaders in the QML resource archive retained by installed plugins.
 set_source_files_properties(
     "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.vert.qsb"

@@ -1052,3 +1052,30 @@ Consuming applications must use a DsQt build containing these components. An
 older registry package cannot supply newly added QML types; publish a matching
 package before switching an application from a local development prefix back
 to a registry preset.
+
+## Particle images and live video
+
+`DsParticleMedia` captures its
+media surface into a bounded GPU texture and `DsParticleMediaField` samples that
+texture in a scene-graph shader. It does not read decoded video frames back to the CPU
+or move individual particles in JavaScript. Geometry changes only when density changes.
+Static images form into a solid image; video remains a moving particle representation.
+Navigation triggers dissolution while the incoming slide appears.
+
+```toml
+[waffles.particleMedia]
+particleCount = 135000
+particleSize = 0.8
+flockStrength = 1.0
+formationSeconds = 2.5
+dissolveSeconds = 1.5
+dissolveLeadSeconds = 1.5
+```
+
+`particleCount` is clamped to 1–1,000,000. `particleSize` is a relative diameter in
+reference units at the 616-pixel preview width (range 0.1–8); it scales with the media
+surface. `flockStrength` ranges from 0 (faithful placement) to 1 (full flock motion).
+These settings are independent of background particles and Particle Text. The source
+texture is capped at 2048 pixels per dimension. Playback/animation suspension retains
+the media position and particle phase. GPU rendering requires a hardware scene-graph
+backend; software-backend tests cover the non-rendering contract separately.

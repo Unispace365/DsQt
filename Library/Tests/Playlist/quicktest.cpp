@@ -955,6 +955,22 @@ private slots:
 
 
 
+    void particleMediaLimitsAndPause() {
+        createView("DsParticleMediaField",R"(({formationSeconds:.08,dissolveSeconds:.08,particleCount:135000,
+            particleSize:.8,flockStrength:1}))"); QVERIFY(view);
+        view->setProperty("particleCount",2000000); QCOMPARE(view->property("particleCount").toInt(),1000000);
+        view->setProperty("particleCount",-20); QCOMPARE(view->property("particleCount").toInt(),1);
+        view->setProperty("flockStrength",20.); QCOMPARE(view->property("flockStrength").toReal(),1.);
+        view->setProperty("flockStrength",-2.); QCOMPARE(view->property("flockStrength").toReal(),0.);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"form"));
+        view->setProperty("running",false); QTest::qWait(150);
+        QCOMPARE(view->property("phase").toInt(),1);
+        view->setProperty("running",true); QTRY_COMPARE(view->property("phase").toInt(),2);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"dissolve"));
+        QTRY_COMPARE(view->property("phase").toInt(),0);
+    }
+    void particleMediaVideoAndMenuPerformance();
+    void particleMediaTextureRendering();
     void initTestCase() {
         engine.addUrlInterceptor(&assetUrls);
         // Probe once. CI requires a working PDF plugin; local kits may omit this optional module.
@@ -5417,6 +5433,108 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
 };
 
 
+
+#ifndef Q_MOC_RUN
+void PlaylistTest::particleMediaVideoAndMenuPerformance() {
+        const auto output=qEnvironmentVariable("DSQT_FIGMA_VISUAL_DIR");
+        if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Opt-in hardware particle video verification");
+        QFile fixture(qEnvironmentVariable("DSQT_FIGMA_FIXTURES")); QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const auto media=QJsonDocument::fromJson(fixture.readAll()).object().value("video").toObject().toVariantMap();
+        window.resize(1280,720);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                required property var film
+                width:1280; height:720
+                DsParticleMedia { id: particles; objectName:"liveParticles"; anchors.fill:parent; media:parent.film; loop:true; volume:0 }
+                DsQuickMenu { id: menu; objectName:"videoMenu"; x:640; y:360; closeTimer:0
+                    config:({fontSize:16,iconPath:"file:///data/images/waffles/quick_menu/"})
+                    model:[{iconText:"Content",icon:"content.svg"},{iconText:"Whiteboard",icon:"whiteboard.svg"},
+                           {iconText:"Forward",icon:"forward.svg"},{iconText:"Back",icon:"back.svg"}]
+                }
+            }
+        )",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({{"film",media}}))); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership); view->setParentItem(window.contentItem());
+        auto *source=visualChild(view.get(),"particleMediaSource"); QVERIFY(source);
+        QTRY_COMPARE_WITH_TIMEOUT(source->property("loadState").toString(),"ready",10000);
+        auto *player=qvariant_cast<QObject *>(source->property("videoItem")); QVERIFY(player);
+        QTRY_COMPARE(state(player),int(QMediaPlayer::PlayingState));
+        QTRY_VERIFY(player->property("position").toLongLong()>100);
+        auto *particles=visualChild(view.get(),"liveParticles"); QVERIFY(particles);
+        auto *field=visualChild(view.get(),"particleMediaField"); QVERIFY(field);
+        auto *menu=visualChild(view.get(),"videoMenu"); QVERIFY(menu);
+        engine.globalObject().setProperty("videoMenu",engine.newQObject(menu));
+        particles->setProperty("paused",true); QTRY_COMPARE(state(player),int(QMediaPlayer::PausedState));
+        const auto position=player->property("position").toLongLong(); QTest::qWait(150);
+        QCOMPARE(player->property("position").toLongLong(),position); QVERIFY(!field->property("running").toBool());
+        particles->setProperty("paused",false); QTRY_COMPARE(state(player),int(QMediaPlayer::PlayingState));
+        QTRY_VERIFY(player->property("position").toLongLong()>position);
+        QJsonArray results;
+        for(int count:{135000,1000000}) {
+            particles->setProperty("particleCount",count); QTest::qWait(700);
+            for(const auto phase:{QStringLiteral("closed"),QStringLiteral("opening"),QStringLiteral("highlight")}) {
+                if(phase=="closed") evaluate("videoMenu.closeMenu()");
+                if(phase=="opening") evaluate("videoMenu.openMenu(false)");
+                QTest::qWait(350); QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+                QElapsedTimer clock; clock.start();
+                for(int i=0;i<20;++i) {
+                    if(phase=="highlight") QTest::mouseMove(&window,QPoint(640+int(100*std::cos(i*.4)),360+int(100*std::sin(i*.4))));
+                    QTest::qWait(50);
+                }
+                const double fps=frames.count()*1000./clock.elapsed();
+                results.append(QJsonObject{{"count",count},{"phase",phase},{"fps",fps}});
+                QVERIFY2(fps>0,"Particle video must continue rendering with the quick menu");
+            }
+            evaluate("videoMenu.closeMenu()"); QTest::qWait(300);
+            QVERIFY(window.grabWindow().save(output+QString("/video-%1.png").arg(count)));
+        }
+        QFile metrics(output+"/particle-video-performance.json"); QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(results).toJson());
+        particles->setProperty("playbackSuspended",true); QTRY_COMPARE(state(player),int(QMediaPlayer::PausedState));
+        QVERIFY(!field->property("running").toBool());
+        engine.globalObject().setProperty("videoMenu",QJSValue());
+    }
+
+void PlaylistTest::particleMediaTextureRendering() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("GPU texture sampling requires the hardware verification run");
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                width:640; height:480
+                Rectangle { id: source; width:640; height:480; color:"#ff35aa" }
+                ShaderEffectSource { id: texture; anchors.fill:parent; sourceItem:source; hideSource:true; visible:false }
+                DsParticleMediaField { id: particles; objectName:"testParticleMedia"; anchors.fill:parent;
+                    sourceItem:texture; particleCount:20000; particleSize:2; video:true;
+                    formationSeconds:.05; flockStrength:0; Component.onCompleted:form() }
+            })",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        auto *field=visualChild(view.get(),"testParticleMedia");QVERIFY(field);
+        QTest::qWait(250);
+        const auto pixels=window.grabWindow();QVERIFY(!pixels.isNull());
+        int coloured=0;
+        for(int y=0;y<pixels.height();++y)for(int x=0;x<pixels.width();++x)
+            if(pixels.pixelColor(x,y).red()>100 && pixels.pixelColor(x,y).blue()>60)++coloured;
+        QVERIFY2(coloured>1000,"Source image colours must be sampled by the GPU particle material");
+        field->setProperty("flockStrength",1.);
+        QTest::qWait(150);const auto moved=window.grabWindow();
+        QTest::qWait(180);QVERIFY(window.grabWindow()!=moved);
+        field->setProperty("running",false);QTest::qWait(60);const auto paused=window.grabWindow();
+        QTest::qWait(100);QCOMPARE(window.grabWindow(),paused);
+    }
+
+#endif
 
 QTEST_MAIN(PlaylistTest)
 #include "quicktest.moc"
