@@ -4,9 +4,20 @@
 #include <QJSValue>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QQuickWindow>
+#include <QQuickItem>
+#include <QJsonDocument>
+#include <QDir>
+#include <core/dsQmlApplicationEngine.h>
+#include <core/dsQmlEnvironment.h>
 #include <settings/dsSettings.h>
 #include <settings/dsSettingsFile.h>
 #include <memory>
+
+class TemplateEngine : public dsqt::DsQmlApplicationEngine {
+public:
+    TemplateEngine() { mQmlEnv = new dsqt::DsQmlEnvironment(this); }
+};
 
 class ContentLauncherTest : public QObject
 {
@@ -44,13 +55,41 @@ private:
     }
 
 private slots:
+
+    void figmaTemplateSlotsAndSupportingAssets() {
+        createModel(); QVERIFY(model);
+        evaluate(R"(
+            model.contentConfig={templates:{caseType:{renderer:'caseStudy',slots:{cards:'copySlot',media:'mediaSlot'}},
+                agendaType:{renderer:'agenda',slots:{items:'agendaSlot'},assetSlot:'assetsSlot'}}};
+            var media={type:'image',filepath:'photo.png'};
+            var source={type_uid:'caseType',headline:'Case',children:[
+                {uid:'media',parent_slot:'mediaSlot',record_name:'Photo',media:media},
+                {uid:'copy',parent_slot:'copySlot',headline:'Copy',body_text:'**Body**'}]};
+            var data=model.templateDataFor(source);
+        )");
+        QCOMPARE(evaluate("data.cards.length").toInt(),1);
+        QCOMPARE(evaluate("data.mediaItems.length").toInt(),1);
+        QCOMPARE(evaluate("data.cards[0].record.headline").toString(),"Copy");
+        evaluate(R"(
+            var agenda=model.templateDataFor({type_uid:'agendaType',children:[
+                {uid:'one',parent_slot:'agendaSlot',headline:'One',destination:['target'],children:[
+                    {uid:'asset',parent_slot:'assetsSlot',record_name:'Asset',media:media}]},
+                {uid:'two',parent_slot:'agendaSlot',headline:'Two'}]});
+        )");
+        QCOMPARE(evaluate("agenda.items.length").toInt(),2);
+        QCOMPARE(evaluate("agenda.items[0].destination").toString(),"target");
+        QCOMPARE(evaluate("agenda.items[0].assets.length").toInt(),1);
+        QCOMPARE(evaluate("agenda.items[0].assets[0].media.filepath").toString(),"photo.png");
+        QCOMPARE(evaluate("agenda.items[1].uid").toString(),"two");
+    }
+
     void initTestCase() {
         QVERIFY(settingsDir.isValid());
         dsqt::Settings::instance().setSearchPaths({settingsDir.path()});
         dsqt::Settings::add("app_settings");
         settings = dsqt::Settings::instance().settingsFile("app_settings");
         QVERIFY(settings);
-        engine = std::make_unique<QQmlEngine>();
+        engine = std::make_unique<TemplateEngine>();
     }
 
     void init() {
