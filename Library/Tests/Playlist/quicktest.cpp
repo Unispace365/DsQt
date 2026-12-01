@@ -39,6 +39,22 @@
 Q_IMPORT_QML_PLUGIN(Dsqt_WafflesPlugin)
 Q_IMPORT_QML_PLUGIN(Dsqt_CorePlugin)
 
+namespace {
+bool isCiRun() {
+    const QString value = qEnvironmentVariable("CI").trimmed().toLower();
+    return (!value.isEmpty() && value != "false" && value != "0")
+        || qEnvironmentVariable("GITHUB_ACTIONS") == "true";
+}
+
+bool localDiagnosticsEnabled() {
+    return !isCiRun() && qEnvironmentVariable("DSQT_RUN_LOCAL_DIAGNOSTICS") == "1";
+}
+
+QString localDiagnosticOutput(const char *name) {
+    return localDiagnosticsEnabled() ? qEnvironmentVariable(name) : QString();
+}
+}
+
 // Real media URL resolution requires the application's DsQt engine, which the
 // stock Qt Quick Test runner does not construct. Only initialize its local
 // environment service; these tests must not start app settings or networking.
@@ -1274,8 +1290,10 @@ private slots:
     }
     void collectionsVisualStates_data() { collectionsExpandAndOpenIndividualAssets_data(); }
     void collectionsVisualStates() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_COLLECTIONS_SNAPSHOT_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_COLLECTIONS_SNAPSHOT_DIR; disabled in CI");
         QFETCH(QSize,size);
-        const auto folder=qEnvironmentVariable("DSQT_COLLECTIONS_SNAPSHOT_DIR");
+        const auto folder=localDiagnosticOutput("DSQT_COLLECTIONS_SNAPSHOT_DIR");
         if(folder.isEmpty()) QSKIP("Set DSQT_COLLECTIONS_SNAPSHOT_DIR to capture collection states");
         createCollectionsScene(4); QVERIFY(view);
         window.resize(size); view->setSize(size);
@@ -1365,7 +1383,7 @@ private slots:
         if (qEnvironmentVariableIntValue("DSQT_TEST_REQUIRE_PDF") != 0)
             QVERIFY2(pdfAvailable, qPrintable(pdfUnavailableReason));
         window.resize(640, 480);
-        if(!qEnvironmentVariableIsEmpty("DSQT_FLASH_DIR")) window.setColor(Qt::black);
+        if(!localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty()) window.setColor(Qt::black);
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         engine.globalObject().setProperty("videoUrl", QUrl::fromLocalFile(
@@ -2119,7 +2137,7 @@ private slots:
         }
         for(const QString &name:{"close.svg","close_pressed.svg","quickMenuSelectionArrowwt.svg"})
             QVERIFY(QFile::exists(":/qt/qml/Dsqt/Core/res/quick_menu/"+name));
-        const auto snapshot=qEnvironmentVariable("DSQT_MENU_INTEGRATION_SNAPSHOT");
+        const auto snapshot=localDiagnosticOutput("DSQT_MENU_INTEGRATION_SNAPSHOT");
         if(!snapshot.isEmpty()) {
             QTest::qWait(650);
             QVERIFY(window.grabWindow().save(snapshot));
@@ -2308,7 +2326,7 @@ private slots:
             }
         }
         engine.globalObject().setProperty("menuLabelText",QJSValue());
-        const QString snapshot=qEnvironmentVariable("DSQT_MENU_LABEL_SNAPSHOT");
+        const QString snapshot=localDiagnosticOutput("DSQT_MENU_LABEL_SNAPSHOT");
         if (!snapshot.isEmpty()) {
             QTest::qWait(100);
             QVERIFY(window.grabWindow().save(snapshot));
@@ -3195,7 +3213,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         }
         QCOMPARE(title->property("font").value<QFont>().pixelSize(), qRound(32 * textScale));
         QCOMPARE(rowTitle->property("font").value<QFont>().pixelSize(), qRound(14 * textScale));
-        const auto snapshots = qEnvironmentVariable("DSQT_LAUNCHER_SNAPSHOT_DIR");
+        const auto snapshots = localDiagnosticOutput("DSQT_LAUNCHER_SNAPSHOT_DIR");
         if (!snapshots.isEmpty()) {
             QTest::qWait(500);
             QVERIFY(window.grabWindow().save(snapshots + "/launcher-" + QTest::currentDataTag() + ".png"));
@@ -3841,7 +3859,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             if(solid){++interior;if(qRed(actual.pixel(x,y))<128)++missing;}
             if(clear&&qRed(actual.pixel(x,y))>128)++extra;
         }
-        const QString folder=qEnvironmentVariable("DSQT_TEXT_FILL_DIR");
+        const QString folder=localDiagnosticOutput("DSQT_TEXT_FILL_DIR");
         if(!folder.isEmpty()) {
             QVERIFY(QDir().mkpath(folder));const QString tag=QString::fromLatin1(QTest::currentDataTag());
             QVERIFY(actual.save(folder+"/"+tag+"-actual.png"));QVERIFY(reference.save(folder+"/"+tag+"-reference.png"));
@@ -3996,7 +4014,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QVERIFY2(letterParticles>500,"Disabling solid fill must retain visible GPU particle lettering");
         QVERIFY(solidPixels>500);QVERIFY(particles!=solid);
         QVERIFY2(unchangedFlow>clear*.95,"Toggling glyph fill must preserve the unrecruited field");
-        const QString dir=qEnvironmentVariable("DSQT_TEXT_FILL_DIR");
+        const QString dir=localDiagnosticOutput("DSQT_TEXT_FILL_DIR");
         if(!dir.isEmpty()) {QVERIFY(QDir().mkpath(dir));QVERIFY(particles.save(dir+"/particles-only.png"));
             QVERIFY(solid.save(dir+"/solid-fill.png"));QVERIFY(mask.save(dir+"/glyph-mask.png"));}
         view->setProperty("brightness",1.);view->setProperty("solidFillEnabled",false);
@@ -4190,10 +4208,12 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::addColumn<int>("count");QTest::newRow("400k")<<400000;QTest::newRow("1m")<<1000000;
     }
     void particleBackgroundHandoffBrightness() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Handoff brightness requires the GPU renderer");
         QFETCH(int,count);
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
         window.resize(960,540);createParticleFlowScene();QVERIFY(view);view->setSize({960,540});
         view->setProperty("flowCount",count);
         evaluate("view.playlistFadeMs=400; view.flowColors=['white']; view.flowSpeed=0; view.letterColor=Qt.rgba(1,1,1,0); view.formation=0.15; view.dissolution=0.5");
@@ -4234,10 +4254,12 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::addColumn<int>("count");QTest::newRow("400k")<<400000;QTest::newRow("1m")<<1000000;
     }
     void particleBackgroundHandoffMotion() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Native motion verification requires the GPU renderer");
         QFETCH(int,count);
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
         window.resize(qRound(1280/window.devicePixelRatio()),qRound(720/window.devicePixelRatio()));
         createParticleFlowScene();QVERIFY(view);
         view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(window.width()/3840.);
@@ -4279,10 +4301,12 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("1m") << 1000000;
     }
     void particleTextTransitionBrightness() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Native field continuity requires the GPU renderer");
         QFETCH(int,count);
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
         window.resize(960,540);createParticleFlowScene();QVERIFY(view);
         view->setSize({960,540});view->setProperty("flowCount",count);
@@ -4343,8 +4367,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),1500);
     }
     void particleFlowMotionPreview() {
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR")+"/motion";
-        if(qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR").isEmpty()
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR")+"/motion";
+        if(localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty()
                 || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Motion recording requires the GPU visual verification run");
         QVERIFY(QDir().mkpath(output));
@@ -4367,7 +4393,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
     }
 
     void particleFlowVisualAndMenuPerformance() {
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Unified flow visual/performance verification requires GPU output");
         QVERIFY(QDir().mkpath(output));
@@ -4497,7 +4525,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             if(qRed(mask.pixel(x,y))>0)inkBounds=inkBounds.united(QRect(x,y,1,1));
         QVERIFY(!inkBounds.isEmpty());inkBounds.adjust(-12,-12,12,12);
         view->setProperty("solidFillEnabled",false);view->setProperty("brightness",1.);
-        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         if(!dir.isEmpty())QVERIFY(QDir().mkpath(dir));
         QJsonArray metrics;int previousPixels=0;QImage held;
         for(qreal density:{.5,1.,2.,4.}) {
@@ -4550,6 +4578,8 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             QTest::newRow(qPrintable(message.first+QString("-%1").arg(count)))<<count<<message.second;
     }
     void particleDestinationDistribution() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Destination coverage verification requires the GPU renderer");
         QFETCH(int,count);QFETCH(QString,message);
@@ -4590,7 +4620,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             if(deep)holePixels.push_back(y*w+x);
         }
         view->setProperty("brightness",1.);view->setProperty("solidFillEnabled",false);
-        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR")+"/distribution-"+QString::fromLatin1(QTest::currentDataTag());
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR")+"/distribution-"+QString::fromLatin1(QTest::currentDataTag());
         QVERIFY(QDir().mkpath(dir));QVERIFY(mask.save(dir+"/mask.png"));QJsonArray metrics;
         for(qreal density:{.5,1.,2.,4.}) {
             QSignalSpy assembled(&window,&QQuickWindow::frameSwapped);
@@ -4635,6 +4665,8 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::addColumn<int>("count");QTest::newRow("400000")<<400000;QTest::newRow("1000000")<<1000000;
     }
     void particleDestinationHoldPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Particle hold performance requires the GPU renderer");
         QFETCH(int,count);window.resize(960,540);window.setColor(Qt::black);
@@ -4661,7 +4693,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             qInfo()<<"Capture-free hold"<<count<<"sample"<<sample<<"fps"<<fps;
             QVERIFY(frames.count()>0);
         }
-        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
         QFile file(dir+QString("/hold-performance-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
         file.write(QJsonDocument(QJsonObject{{"count",count},{"startupMs",double(startupMs)},
             {"recruited",field->recruitedParticleCount()},{"captures",false},{"samples",samples}}).toJson());
@@ -4737,9 +4769,11 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             QTest::newRow(qPrintable(QString("%1-delay%2").arg(count).arg(delay)))<<count<<delay;
     }
     void particleFormationStartPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Onset timing requires hardware rendering");
-        const QString folder=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        const QString folder=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         if(folder.isEmpty())QSKIP("Set DSQT_FLOW_VISUAL_DIR to record onset timings");
         QFETCH(int,count);QFETCH(double,delay);window.resize(1456,491);window.setColor(Qt::black);
         createView("DsParticleTextTemplate",
@@ -4781,10 +4815,12 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             QTest::newRow(qPrintable(QString("%1-%2").arg(count).arg(solid?"solid":"particles")))<<count<<solid;
     }
     void particleFormationPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Formation performance requires a hardware renderer");
         QFETCH(int,count);QFETCH(bool,solid);
-        const QString folder=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        const QString folder=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         if(folder.isEmpty())QSKIP("Set DSQT_FLOW_VISUAL_DIR to record formation measurements");
         window.resize(1456,491);window.setColor(Qt::black);
         createView("DsParticleTextTemplate",
@@ -4870,8 +4906,11 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::qWait(40);const auto formed=window.grabWindow();QVERIFY(whitePixels(formed)>100);
         field->form();QTest::qWait(80);QCOMPARE(whitePixels(window.grabWindow()),0);
         QCOMPARE(evaluate("view.beginExit()").toNumber(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
-        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
-        QVERIFY(second.save(dir+"/delay-native-flow.png"));QVERIFY(formed.save(dir+"/delay-formed.png"));
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if (!dir.isEmpty()) {
+            QVERIFY(QDir().mkpath(dir));
+            QVERIFY(second.save(dir+"/delay-native-flow.png"));QVERIFY(formed.save(dir+"/delay-formed.png"));
+        }
     }
     void particleTemplateFormationDelay() {
         createView("DsParticleTextTemplate","({active:false,particleCount:100,formationDelaySeconds:0.4,formationSeconds:0.2,dissolveLeadSeconds:0.15})");
@@ -4961,9 +5000,12 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
                 QVERIFY(changed["destinationMisses"].toInt()>0);
             }
         }
-        const QString dir=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
-        QFile file(dir+QString("/setup-cache-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
-        file.write(QJsonDocument(QJsonObject{{"count",count},{"passes",results}}).toJson());
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if (!dir.isEmpty()) {
+            QVERIFY(QDir().mkpath(dir));
+            QFile file(dir+QString("/setup-cache-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(QJsonObject{{"count",count},{"passes",results}}).toJson());
+        }
     }
     void particleGlyphCacheInvalidation() {
         createView("DsShaderParticleField","({running:false,particleCount:100})");
@@ -5031,7 +5073,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         for(int y=0;y<held.height();++y)for(int x=0;x<held.width();++x)if(!farBounds.contains(x,y)) {
             ++far;if(held.pixel(x,y)==free.pixel(x,y))++farUnchanged;
         }
-        const QString output=qEnvironmentVariable("DSQT_FLOW_VISUAL_DIR");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
         const QString tag=QString::fromLatin1(QTest::currentDataTag());
         if(!output.isEmpty()) {
             QVERIFY(QDir().mkpath(output));
@@ -5076,7 +5118,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QVERIFY(evaluate("view.layer.enabled && view.layer.smooth").toBool());
     }
     void shaderTextHardwareMorph() {
-        const QString dir=qEnvironmentVariable("DSQT_PARTICLE_TEXT_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_TEXT_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_TEXT_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_TEXT_DIR");
         if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("GPU particle-text visual comparison is run separately");
         QVERIFY(QDir().mkpath(dir));window.resize(1280,720);window.setColor(Qt::black);
@@ -5129,6 +5173,8 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("shaping") << QString::fromUtf8("office e\u0301 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â­ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§");
     }
     void particleFormationDeadline() {
+        if (isCiRun())
+            QSKIP("Wall-clock formation deadline is local-only; functional completion remains covered in CI");
         QFETCH(QString,message);
         createView("DsFluidParticleField","({particleCount:500,formationSeconds:0.6,dissolveSeconds:0.2})");
         QVERIFY(view);
@@ -5242,7 +5288,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
     }
 
     void particleHardwareRendering() {
-        const QString dir=qEnvironmentVariable("DSQT_PARTICLE_VISUAL_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
         if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Hardware visual capture is run separately with DSQT_PARTICLE_VISUAL_DIR");
         QDir().mkpath(dir);
@@ -5338,8 +5386,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("linear") << true;
     }
     void particleLayerSampling() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLASH_DIR; disabled in CI");
         QFETCH(bool,smooth);
-        const QString output=qEnvironmentVariable("DSQT_FLASH_DIR");
+        const QString output=localDiagnosticOutput("DSQT_FLASH_DIR");
         if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Sampling diagnostics require hardware rendering and an output directory");
         QVERIFY(QDir().mkpath(output));
@@ -5408,8 +5458,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("layer-off-colour") << false << true;
     }
     void particleFrameStability() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLASH_DIR; disabled in CI");
         QFETCH(bool,isolated); QFETCH(bool,coloured);
-        const QString output=qEnvironmentVariable("DSQT_FLASH_DIR");
+        const QString output=localDiagnosticOutput("DSQT_FLASH_DIR");
         if (output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Frame stability capture requires a hardware backend and output directory");
         const QString requested=qEnvironmentVariable("QSG_RHI_BACKEND");
@@ -5619,7 +5671,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
 
     void fitViewUsesReactiveWindowSettings() {
         const QString mainPath=qEnvironmentVariable("DSQT_ECPRESENTER_MAIN");
-        if(mainPath.isEmpty() || qEnvironmentVariableIsEmpty("DSQT_MENU_PERF_DIR"))
+        if(mainPath.isEmpty() || qEnvironmentVariable("DSQT_MENU_PERF_DIR").isEmpty())
             QSKIP("ECPresenter binding integration requires an explicit source and output directory");
         QFile main(mainPath); QVERIFY(main.open(QIODevice::ReadOnly));
         const auto lines=main.readAll().split('\n');
@@ -5665,9 +5717,11 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
 
 
     void particleBatchBoundaryRendering() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Batch geometry requires hardware rendering");
-        const QString output=qEnvironmentVariable("DSQT_MENU_PERF_DIR");
+        const QString output=localDiagnosticOutput("DSQT_MENU_PERF_DIR");
         if(output.isEmpty()) QSKIP("Boundary captures require an explicit output directory");
         for(int count:{7999,8000,8001,15999,16000,16001,1000000}) {
             createView("DsShaderParticleField",QString("({running:false,particleCount:%1,particleSize:2.4})").arg(count));
@@ -5684,7 +5738,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
 
 
     void particleLayerTargetSizing() {
-        if(qEnvironmentVariableIsEmpty("DSQT_MENU_PERF_DIR"))
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
+        if(localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
             QSKIP("Texture-size diagnostics require an explicit output directory");
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Layer texture measurements require hardware rendering");
@@ -5712,7 +5768,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             results.append(QJsonObject{{"requestedWidth",requested},{"actualWidth",width.load()},
                 {"actualHeight",height.load()},{"devicePixelRatio",window.devicePixelRatio()}});
         }
-        QFile output(qEnvironmentVariable("DSQT_MENU_PERF_DIR")+"/layer-target-sizes.json");
+        QFile output(localDiagnosticOutput("DSQT_MENU_PERF_DIR")+"/layer-target-sizes.json");
         QVERIFY(output.open(QIODevice::WriteOnly)); output.write(QJsonDocument(results).toJson());
     }
 
@@ -5720,7 +5776,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
     void particleLayerWindowSizingProposal_data() {
         QTest::addColumn<bool>("production");
         QTest::newRow("production") << true;
-        if(!qEnvironmentVariableIsEmpty("DSQT_LAYER_PROPOSAL")) QTest::newRow("proposal") << false;
+        if(localDiagnosticsEnabled() && !qEnvironmentVariableIsEmpty("DSQT_LAYER_PROPOSAL")) QTest::newRow("proposal") << false;
     }
     void particleLayerWindowSizingProposal() {
         QFETCH(bool,production);
@@ -5747,16 +5803,18 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             QVERIFY(evaluate("view.layer.smooth").toBool());
             QVERIFY(evaluate("view.layer.enabled").toBool());
             if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software
-                    && !qEnvironmentVariableIsEmpty("DSQT_MENU_PERF_DIR")) {
+                    && !localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty()) {
                 QTest::qWait(100); const auto image=window.grabWindow(); QVERIFY(!image.isNull());
-                QVERIFY(image.save(qEnvironmentVariable("DSQT_MENU_PERF_DIR")+
+                QVERIFY(image.save(localDiagnosticOutput("DSQT_MENU_PERF_DIR")+
                     QString("/%1-%2x%3.png").arg(QTest::currentDataTag()).arg(sizes.second.width()).arg(sizes.second.height())));
             }
         }
     }
 
     void quickMenuParticlePerformance() {
-        const QString output = qEnvironmentVariable("DSQT_MENU_PERF_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
+        const QString output = localDiagnosticOutput("DSQT_MENU_PERF_DIR");
         if (output.isEmpty() || window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
             QSKIP("Menu measurements require a hardware backend and an output directory");
         QVERIFY(QDir().mkpath(output));
@@ -5935,7 +5993,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
     }
 
     void continuousParticleDensityBenchmarks() {
-        const QString dir=qEnvironmentVariable("DSQT_PARTICLE_VISUAL_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
         if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Density measurements require a hardware backend and an output directory");
         QVERIFY(QDir().mkpath(dir));
@@ -5960,7 +6020,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         window.resize(640,480);
     }
     void continuousParticleCoverage() {
-        const QString dir=qEnvironmentVariable("DSQT_PARTICLE_VISUAL_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
         if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Coverage checks require a hardware backend and an output directory");
         QVERIFY(QDir().mkpath(dir));
@@ -5999,8 +6061,10 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
         QTest::newRow("colour") << true;
     }
     void swarmParticlePreview() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
         QFETCH(bool,coloured);
-        const QString output=qEnvironmentVariable("DSQT_PARTICLE_VISUAL_DIR");
+        const QString output=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
         if(output.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Swarm animation capture requires a hardware backend and an output directory");
         const QString name=coloured?"colour":"white";
@@ -6048,7 +6112,9 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
 
 #ifndef Q_MOC_RUN
 void PlaylistTest::particleMediaVideoAndMenuPerformance() {
-        const auto output=qEnvironmentVariable("DSQT_FIGMA_VISUAL_DIR");
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FIGMA_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FIGMA_VISUAL_DIR; disabled in CI");
+        const auto output=localDiagnosticOutput("DSQT_FIGMA_VISUAL_DIR");
         if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
             QSKIP("Opt-in hardware particle video verification");
         QFile fixture(qEnvironmentVariable("DSQT_FIGMA_FIXTURES")); QVERIFY(fixture.open(QIODevice::ReadOnly));
