@@ -116,6 +116,7 @@ qt_add_qml_module(Waffles
         data/images/waffles/templates/assets.svg
         data/images/waffles/templates/link.svg
         data/images/waffles/templates/close.svg
+        data/images/waffles/templates/collections-open-glow.svg
         data/images/waffles/templates/previous.svg
         data/images/waffles/templates/next.svg
         data/images/waffles/content_launcher/back.svg

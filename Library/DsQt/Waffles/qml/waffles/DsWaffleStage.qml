@@ -110,6 +110,90 @@ Item {
     signal playlistRequested(var target)
     signal contentRequested(var target)
     property var _templateMediaGroups: ({})
+    property var _slideViewerMoves: []
+    property var _slideClosingViewers: []
+    function _stopSlideViewerMoves(viewer) {
+        const keep = [];
+        for (const move of wafflesRoot._slideViewerMoves) {
+            if (!move) continue;
+            if (!viewer || move.viewer === viewer) {
+                move.stop();
+                move.destroy();
+            } else keep.push(move);
+        }
+        wafflesRoot._slideViewerMoves = keep;
+    }
+    function prepareSlideViewers(slide) {
+        wafflesRoot._stopSlideViewerMoves(null);
+        wafflesRoot._pendingMediaLayout = "";
+        wafflesRoot.mediaLayoutDelay.stop();
+        if (!slide || !slide.layout)
+            wafflesRoot.syncSlideViewers([], wafflesRoot, 0);
+    }
+    function syncSlideViewers(entries, canvas, duration) {
+        wafflesRoot._stopSlideViewerMoves(null);
+        const claimed = [];
+        const closing = wafflesRoot._slideClosingViewers.filter(viewer => viewer);
+        wafflesRoot._slideClosingViewers = closing;
+        const key = media => media && media.filepath
+            ? JSON.stringify([String(media.filepath), media.type || ""]) : "";
+        for (const viewer of wafflesRoot.mediaViewers.slice()) {
+            if (closing.indexOf(viewer) >= 0) continue;
+            const media = viewer.model ? viewer.model.media : null;
+            const index = entries.findIndex((entry, i) => claimed.indexOf(i) < 0
+                && key(media) && key(entry.media) === key(media));
+            if (index < 0) {
+                wafflesRoot.closeViewer(viewer);
+                continue;
+            }
+            claimed.push(index);
+            if (viewer === wafflesRoot._fullscreenViewer) {
+                _fsAnim.stop();
+                const point = viewerLayer.mapFromItem(viewer.parent, viewer.x, viewer.y);
+                viewer.parent = viewerLayer;
+                viewer.x = point.x;
+                viewer.y = point.y;
+                viewer.fullscreen = false;
+                wafflesRoot._fullscreenViewer = null;
+                wafflesRoot._fsOriginalParent = null;
+                wafflesRoot._scrimShown = false;
+                wafflesRoot._hideController();
+            }
+            const entry = entries[index];
+            const rect = viewer.parent.mapFromItem(canvas, entry.x * canvas.width,
+                entry.y * canvas.height, entry.w * canvas.width, entry.h * canvas.height);
+            const oldWidth = viewer.viewerWidth, oldHeight = viewer.viewerHeight;
+            viewer.sizeToMedia = false;
+            viewer.matchAspectRatio = false;
+            viewer.minWidth = Math.min(viewer.minWidth, rect.width);
+            viewer.minHeight = Math.min(viewer.minHeight, rect.height);
+            viewer.maxWidth = Math.max(viewer.maxWidth, rect.width);
+            viewer.maxHeight = Math.max(viewer.maxHeight, rect.height);
+            viewer.viewerWidth = oldWidth;
+            viewer.viewerHeight = oldHeight;
+            const move = slideViewerMove.createObject(wafflesRoot, {
+                viewer: viewer, destination: rect, durationMs: Math.max(0, duration)});
+            if (move) {
+                wafflesRoot._slideViewerMoves.push(move);
+                move.start();
+            }
+        }
+        wafflesRoot.rebuildGlass();
+        return claimed;
+    }
+    Component {
+        id: slideViewerMove
+        ParallelAnimation {
+            id: move
+            required property Item viewer
+            required property rect destination
+            property int durationMs: 0
+            NumberAnimation { target: move.viewer; property: "x"; to: move.destination.x; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "y"; to: move.destination.y; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "viewerWidth"; to: move.destination.width; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "viewerHeight"; to: move.destination.height; duration: move.durationMs; easing.type: Easing.InOutQuad }
+        }
+    }
     function openTemplateMedia(item, placement) {
         const p = placement || {};
         if (p.closeGroup) {
@@ -285,8 +369,6 @@ Item {
         };
         createMenu();
     }
-
-    TapHandler {}
 
     // Holder for the cumulative composite chain. Each slot is a stage-sized texture of
     // everything beneath one participant. It must actually be in the render tree for its
@@ -823,10 +905,14 @@ Item {
     // Closes a viewer: clears selection if it was selected, plays its exit animation, then
     // destroys it. Destruction triggers its layer's onChildrenChanged → rebuildGlass.
     function closeViewer(v) {
-        if (!v)
+        wafflesRoot._slideClosingViewers = wafflesRoot._slideClosingViewers.filter(viewer => viewer);
+        if (!v || wafflesRoot._slideClosingViewers.indexOf(v) >= 0)
             return;
+        wafflesRoot._slideClosingViewers.push(v);
+        wafflesRoot._stopSlideViewerMoves(v);
         // If the viewer being closed is fullscreen, tear down the scrim + controller first.
         if (v === _fullscreenViewer) {
+            _fsAnim.stop();
             _hideController();
             _scrimShown = false;
             _fullscreenViewer = null;
@@ -1359,6 +1445,12 @@ Item {
 
     TapHandler {
         target: null
+        onGrabChanged: (transition, eventPoint) => {
+            // Observe taps without accepting the initial mouse press: the stage can
+            // overlay sibling Flickables which still need normal event delivery.
+            if (transition === PointerDevice.GrabPassive)
+                eventPoint.accepted = false;
+        }
         onTapped: (point, button) => {
             // While fullscreen the scrim handles taps (margin tap exits); ignore stage taps.
             if (wafflesRoot._fullscreenViewer)

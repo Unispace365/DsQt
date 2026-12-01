@@ -11,6 +11,19 @@ Item {
     property bool playbackSuspended: false
     property Item stage: null
     property bool headerVisible: true
+    property real headerZ: 0
+    property real headerLeft: root.width * .04
+    property real headerTop: root.height * .045
+    property real headerWidth: root.width * .88
+    property real headerSpacing: 30 * root.unit
+    property real headlinePixelSize: 130 * root.unit
+    property int headlineWeight: Font.Light
+    property real headlineHeight: headline.implicitHeight
+    property real subheadlinePixelSize: 46 * root.unit
+    property real contentLeft: root.width * .04
+    property real contentTop: root.headerVisible ? Math.max(root.height * .23, header.y + header.height + 50 * root.unit) : root.height * .04
+    property real contentWidth: root.width * .92
+    property real contentBottom: root.height * .05
     readonly property var record: slide && slide.record ? slide.record : ({})
     readonly property var templateData: slide && slide.templateData ? slide.templateData : ({})
     readonly property var items: templateData.items || []
@@ -54,28 +67,33 @@ Item {
     }
     Column {
         id: header
-        x: root.width * .04
-        y: root.height * .045
-        width: root.width * .88
+        z: root.headerZ
+        x: root.headerLeft
+        y: root.headerTop
+        width: root.headerWidth
         visible: root.headerVisible
-        spacing: 30 * root.unit
+        spacing: root.headerSpacing
         Text {
+            id: headline
+            objectName: "templateHeadline"
             width: parent.width
+            height: root.headlineHeight
             text: root.templateData.headline || root.record.headline || ""
             color: DsTheme.surfaceText
             font.family: root.fontFamily
-            font.pixelSize: 130 * root.unit
-            font.weight: Font.Light
+            font.pixelSize: root.headlinePixelSize
+            font.weight: root.headlineWeight
             elide: Text.ElideRight
             textFormat: Text.PlainText
         }
         Text {
             width: parent.width
+            objectName: "templateSubheadline"
             text: root.templateData.subHeadline || root.record.sub_headline || ""
             visible: text.length > 0
             color: DsTheme.surfaceText
             font.family: root.fontFamily
-            font.pixelSize: 46 * root.unit
+            font.pixelSize: root.subheadlinePixelSize
             font.weight: Font.Medium
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -84,10 +102,10 @@ Item {
     Item {
         id: area
         objectName: "templateContentArea"
-        x: root.width * .04
-        width: root.width * .92
-        y: root.headerVisible ? Math.max(root.height * .23, header.y + header.height + 50 * root.unit) : root.height * .04
-        height: Math.max(1, root.height * .95 - y)
+        x: root.contentLeft
+        width: root.contentWidth
+        y: root.contentTop
+        height: Math.max(1, root.height - root.contentBottom - y)
         enabled: root.active
     }
 }

@@ -108,6 +108,88 @@ class PlaylistTest : public QObject {
     int state(QObject *player) { return player->property("playbackState").toInt(); }
     QPointingDevice *touchDevice = QTest::createTouchDevice();
 
+    void createCollectionsScene(int count = 6) {
+        QFontDatabase::addApplicationFont(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf");
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                id: scene
+                width: 1600; height: 900
+                launcher: null; launcherButtonVisible: false; glassEnabled: false
+                viewerEnterAnimation: 0; viewerExitAnimation: 0
+                readonly property alias collections: collectionTemplate
+                backgroundContent: [Rectangle { anchors.fill: parent; color: "black" }]
+                DsCollectionsTemplate {
+                    id: collectionTemplate
+                    anchors.fill: parent
+                    stage: scene
+                    onMediaRequested: (item, placement) => scene.openTemplateMedia(item,
+                        Object.assign({viewerWidth: 200, viewerHeight: 120}, placement))
+                }
+            }
+        )", QUrl("qrc:/collections-regression.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        window.resize(1600,900);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        engine.globalObject().setProperty("collectionCount",count);
+        evaluate(R"(
+            var collectionItems=[];
+            for (let i=0;i<collectionCount;++i) {
+                const assets=[];
+                for(let j=0;j<4;++j) assets.push({uid:'asset-'+j,title:'Asset '+j,thumbnail:imageUrl,
+                    media:{type:'image',filepath:imageUrl}});
+                collectionItems.push({uid:'collection-'+i,title:i===0?'Google Cloud Space Munich':'Collection '+i,assets:assets});
+            }
+            view.collections.slide={uid:'collections',templateData:{headline:'This is a Collections Template',
+                subHeadline:'You can add as many collections as you want, tapping collection opens loose floating assets',
+                items:collectionItems}};
+        )");
+        QCoreApplication::processEvents();
+    }
+    void createLayoutTransitionScene() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                id: stage
+                width: 640; height: 480
+                launcher: null; launcherButtonVisible: false; glassEnabled: false
+                playlistFadeMs: 0; playlistTransitionDuration: 240
+                viewerEnterAnimation: 0; viewerExitAnimation: 0
+                playlistViewer: Component { DsPlaylistViewer { transitionDuration: 240; fadeMs: 0 } }
+                playlistTemplateByTypeUid: ({custom: customTemplate})
+                property Component customTemplate: Component { DsCustomLayoutTemplate {} }
+            }
+        )", QUrl("qrc:/layout-transition-regression.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view", engine.newQObject(view.get()));
+        evaluate(R"(
+            function placedSlide(uid, x, extra) {
+                const slide = layoutSlide();
+                slide.uid = uid;
+                slide.typeUid = 'custom';
+                slide.layout.background = null;
+                const tile = slide.layout.frames[0].items[0];
+                tile.uid = uid + '-tile';
+                tile.x = x; tile.y = 0.2; tile.w = 0.25; tile.h = 0.3;
+                tile.media = {type:'image', filepath:imageUrl};
+                if (extra) slide.layout.frames[0].items.push(Object.assign({}, tile, {
+                    uid:uid+'-extra', x:0.1, media:{type:'image',filepath:imageUrl+'?extra'}}));
+                return slide;
+            }
+        )");
+    }
     void createAmbientWakeScene() {
         QQmlComponent component(&engine);
         component.setData(R"(
@@ -948,6 +1030,121 @@ class PlaylistTest : public QObject {
     }
 
 private slots:
+    void carouselMouseGrabOwnership_data() {
+        QTest::addColumn<bool>("clusterEnabled");
+        QTest::addColumn<QString>("region");
+        for (bool cluster : {false, true})
+            for (const QString &region : {QStringLiteral("cover"), QStringLiteral("text"),
+                    QStringLiteral("padding"), QStringLiteral("side-card"),
+                    QStringLiteral("gap"), QStringLiteral("vertical-text")})
+                QTest::newRow(qPrintable(region + (cluster ? "-cluster" : "-no-cluster")))
+                    << cluster << region;
+    }
+    void carouselMouseGrabOwnership() {
+        QFETCH(bool, clusterEnabled);
+        QFETCH(QString, region);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                id: scene; width:1600; height:900
+                property int mediaRequests:0
+                DsCarouselTemplate {
+                    anchors.fill:parent
+                    slide:({templateData:{items:Array.from({length:5}, (_,i)=>({
+                        uid:String(i), title:'Card '+i,
+                        record:{headline:'Card '+i, carousel_card_body:'Long diagnostic text. '.repeat(100)}
+                    }))}})
+                    onMediaRequested: scene.mediaRequests++
+                }
+                DsClusterManager {
+                    objectName:"diagnosticClusterManager"
+                    anchors.fill:parent
+                    minClusterTouchCount:5
+                }
+            }
+        )", QUrl("qrc:/carousel-mouse-grab-diagnostic.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        window.resize(1600, 900);
+        view->setParentItem(window.contentItem());
+        auto *cluster = visualChild(view.get(), "diagnosticClusterManager"); QVERIFY(cluster);
+        cluster->setEnabled(clusterEnabled);
+        auto *carousel = visualChild(view.get(), "templateCarousel"); QVERIFY(carousel);
+        carousel->setProperty("currentIndex", 2);
+        QTest::qWait(450);
+        auto *card = qvariant_cast<QQuickItem *>(carousel->property("currentItem")); QVERIFY(card);
+        card->setObjectName("diagnosticCurrentCard");
+        QQuickItem *cover = nullptr, *text = nullptr;
+        std::function<void(QQuickItem *)> labelItems = [&](QQuickItem *item) {
+            if (item->inherits("QQuickFlickable") && !text) {
+                text = item; item->setObjectName("diagnosticTextFlickable");
+            }
+            if (item->inherits("QQuickAbstractButton") && !cover) {
+                cover = item; item->setObjectName("diagnosticCoverButton");
+            }
+            for (auto *child : item->childItems()) labelItems(child);
+        };
+        labelItems(card);
+        QVERIFY(cover); QVERIFY(text);
+        QVERIFY(text->property("contentHeight").toReal() > text->height());
+        QPoint start;
+        if (region == "cover") start = centerOf(cover);
+        else if (region == "text" || region == "vertical-text") start = centerOf(text);
+        else if (region == "padding") start = card->mapToScene(QPointF(5, card->height() / 2)).toPoint();
+        else if (region == "gap") start = carousel->mapToScene(QPointF(carousel->width() / 2, 5)).toPoint();
+        else {
+            QQuickItem *side = nullptr;
+            for (auto *child : carousel->childItems())
+                if (child != card && child->property("item").isValid() && child->x() > card->x()) {
+                    side = child; break;
+                }
+            QVERIFY(side);
+            side->setObjectName("diagnosticDisabledSideCard");
+            start = centerOf(side);
+        }
+        const qreal initialOffset = carousel->property("offset").toReal();
+        const qreal initialY = text->property("contentY").toReal();
+        qreal largestOffsetChange = 0;
+        auto trace = [&](const char *step) {
+            QStringList owners;
+            auto *grabber = window.mouseGrabberItem();
+            for (auto *item = grabber; item; item = item->parentItem())
+                owners << QStringLiteral("%1[%2] keep=%3 enabled=%4")
+                    .arg(QString::fromLatin1(item->metaObject()->className()), item->objectName())
+                    .arg(item->keepMouseGrab()).arg(item->isEnabled());
+            const qreal offset = carousel->property("offset").toReal();
+            largestOffsetChange = std::max(largestOffsetChange, std::abs(offset - initialOffset));
+            qInfo().noquote() << step << "at" << start << "owner:" << owners.join(" <- ")
+                << "offset=" << offset << "textY=" << text->property("contentY")
+                << "carouselDragging=" << carousel->property("dragging");
+        };
+        trace("before");
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
+        trace("press");
+        const QPoint delta = region == "vertical-text" ? QPoint(0, -160) : QPoint(-160, 0);
+        for (int step = 1; step <= 8; ++step) {
+            QTest::mouseMove(&window, start + delta * step / 8, 20);
+            trace(qPrintable(QStringLiteral("move-%1").arg(step)));
+        }
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, start + delta);
+        trace("release");
+        qInfo() << "RESULT" << region << "cluster=" << clusterEnabled
+            << "maxOffsetChange=" << largestOffsetChange
+            << "textDelta=" << text->property("contentY").toReal() - initialY
+            << "mediaRequests=" << view->property("mediaRequests");
+        QCOMPARE(view->property("mediaRequests").toInt(), 0);
+        if (region == "vertical-text") {
+            QVERIFY(text->property("contentY").toReal() > initialY + 10);
+            QVERIFY(largestOffsetChange < .01);
+        } else if (region == "cover" || region == "text" || region == "padding") {
+            QVERIFY2(largestOffsetChange > .01, "Horizontal card drag did not move PathView; inspect grab trace");
+        }
+    }
     void carouselControllerDoesNotCoverNavigation() {
         QQmlComponent component(&engine);
         component.setData(R"(
@@ -1008,6 +1205,93 @@ private slots:
         QTRY_VERIFY(opened.isNull());
     }
     void particleMediaVideoAndMenuPerformance();
+    void collectionsExpandAndOpenIndividualAssets_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("16x9") << QSize(1600,900);
+        QTest::newRow("80x27") << QSize(1600,540);
+    }
+    void collectionsExpandAndOpenIndividualAssets() {
+        QFETCH(QSize,size);
+        createCollectionsScene(); QVERIFY(view);
+        window.resize(size); view->setSize(size);
+        auto *list=visualChild(view.get(),"collectionsList"); QVERIFY(list);
+        QTRY_VERIFY(visualChild(view.get(),"collection:collection-1"));
+        const double scale=std::min(size.width()/3840.0,size.height()/2160.0);
+        auto *heading=visualChild(view.get(),"templateHeadline"); QVERIFY(heading);
+        QCOMPARE(heading->property("font").value<QFont>().pixelSize(),qRound(140*scale));
+        QCOMPARE(heading->property("font").value<QFont>().weight(),QFont::Thin);
+        QVERIFY(std::abs(heading->mapToScene(QPointF()).x()-124*scale)<0.01);
+        auto *first=visualChild(view.get(),"collection:collection-0"); QVERIFY(first);
+        auto *second=visualChild(view.get(),"collection:collection-1"); QVERIFY(second);
+        QTRY_VERIFY(std::abs(second->x()-(627+167)*scale)<0.01);
+        const auto secondX=second->x();
+        auto *stack=visualChild(view.get(),"collectionStack:collection-0"); QVERIFY(stack);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(stack));
+        QTRY_COMPARE(evaluate("view.collections.openedCollection").toString(),QString("collection-0"));
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(first->property("expansion").toReal(),1.0);
+        QTRY_VERIFY2(std::abs(second->x()-secondX-1830*scale)<0.01,
+            qPrintable(QString("second x=%1, start=%2, scale=%3").arg(second->x()).arg(secondX).arg(scale)));
+        auto *panel=visualChild(view.get(),"collectionTitle:collection-0"); QVERIFY(panel);
+        QTRY_VERIFY(std::abs(panel->y()-955*scale)<0.01);
+        auto *glow=visualChild(view.get(),"collectionGlow:collection-0"); QVERIFY(glow);
+        QTRY_COMPARE(glow->property("status").toInt(),1);
+        QVERIFY(std::abs(glow->width()-2555*scale)<0.01);
+        for(int i=0;i<4;++i) {
+            auto *asset=visualChild(view.get(),"collectionAsset:collection-0:asset-"+QString::number(i));
+            QVERIFY(asset);
+            QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(asset));
+            QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),i+1);
+        }
+        auto *next=visualChild(view.get(),"collectionTitle:collection-1"); QVERIFY(next);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(evaluate("view.collections.openedCollection").toString(),QString("collection-1"));
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(second->property("expansion").toReal(),1.0);
+        auto *asset=visualChild(view.get(),"collectionAsset:collection-1:asset-0"); QVERIFY(asset);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(asset));
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),1);
+        auto *close=visualChild(view.get(),"collectionClose:collection-1"); QVERIFY(close);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(close));
+        QTRY_VERIFY(evaluate("view.collections.openedCollection==='' ").toBool());
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(second->property("expansion").toReal(),0.0);
+    }
+    void collectionsScrollHorizontally_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::newRow("mouse") << false;
+        QTest::newRow("touch") << true;
+    }
+    void collectionsScrollHorizontally() {
+        QFETCH(bool,touch);
+        createCollectionsScene(12); QVERIFY(view);
+        auto *list=visualChild(view.get(),"collectionsList"); QVERIFY(list);
+        const double before=list->property("contentX").toReal();
+        dragAt(QPoint(1300,450),QPoint(-600,0),touch);
+        QTRY_VERIFY(list->property("contentX").toReal()>before+100);
+        QVERIFY(evaluate("view.collections.openedCollection==='' ").toBool());
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+    }
+    void collectionsVisualStates_data() { collectionsExpandAndOpenIndividualAssets_data(); }
+    void collectionsVisualStates() {
+        QFETCH(QSize,size);
+        const auto folder=qEnvironmentVariable("DSQT_COLLECTIONS_SNAPSHOT_DIR");
+        if(folder.isEmpty()) QSKIP("Set DSQT_COLLECTIONS_SNAPSHOT_DIR to capture collection states");
+        createCollectionsScene(4); QVERIFY(view);
+        window.resize(size); view->setSize(size);
+        evaluate(R"(
+            for(let i=1;i<collectionItems.length;++i) {collectionItems[i].title='';collectionItems[i].assets=[];}
+            view.collections.slide=Object.assign({},view.collections.slide,{templateData:Object.assign({},view.collections.templateData,{items:collectionItems.slice()})});
+        )");
+        QVERIFY(QDir().mkpath(folder));
+        const auto prefix=folder+"/collections-"+QString::fromLatin1(QTest::currentDataTag());
+        QTest::qWait(500);
+        QVERIFY(window.grabWindow().scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(prefix+"-closed.png"));
+        auto *title=visualChild(view.get(),"collectionTitle:collection-0"); QVERIFY(title);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(title));
+        QTest::qWait(500);
+        QVERIFY(window.grabWindow().scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(prefix+"-opened.png"));
+    }
     void figmaTemplatesLoad_data() {
         QTest::addColumn<QString>("type");
         for (const auto &name : {"DsGalleryGridTemplate","DsCarouselTemplate","DsBaseballCardsTemplate",
@@ -1337,6 +1621,145 @@ private slots:
         QCOMPARE(animation->property("currentFrame").toInt(), frame);
         view->setProperty("paused", false);
         QTRY_VERIFY(animation->property("currentFrame").toInt() != frame);
+    }
+    void layoutRetainsAndAnimatesMediaAcrossSlides() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate("view.openPlaylist({slides:[placedSlide('a',0.1),placedSlide('b',0.6,true),{uid:'plain'}]})");
+        QTRY_VERIFY(visualChild(view.get(), "customMedia:a-tile"));
+        auto *tile = visualChild(view.get(), "customMedia:a-tile");
+        auto *viewer = visualChild(tile, "viewer"); QVERIFY(viewer);
+        QTRY_VERIFY(qvariant_cast<QObject *>(viewer->property("mediaItem")));
+        QPointer<QObject> backend = qvariant_cast<QObject *>(viewer->property("mediaItem"));
+        QPointer<QQuickItem> retained = tile;
+        tile->setScale(1.3); tile->setRotation(15);
+        evaluate("view.activePlaylist.next()");
+        QTRY_COMPARE(tile->objectName(), QString("customMedia:b-tile"));
+        QCOMPARE(visualChild(view.get(), "customMedia:b-tile"), tile);
+        QVERIFY(tile->x() < 384);
+        QTest::qWait(80);
+        QVERIFY(tile->x() > 64 && tile->x() < 384);
+        QTRY_COMPARE(tile->x(), 384.0);
+        QCOMPARE(tile->y(), 96.0);
+        QCOMPARE(tile->width(), 160.0);
+        QCOMPARE(tile->height(), 144.0);
+        QCOMPARE(tile->scale(), 1.0);
+        QCOMPARE(tile->rotation(), 0.0);
+        QCOMPARE(qvariant_cast<QObject *>(viewer->property("mediaItem")), backend.data());
+        QVERIFY(backend);
+        QVERIFY(visualChild(view.get(), "customMedia:b-extra"));
+        evaluate("view.activePlaylist.prev(); view.activePlaylist.next(); view.activePlaylist.prev()");
+        QTRY_COMPARE(tile->objectName(), QString("customMedia:a-tile"));
+        QTRY_COMPARE(tile->x(), 64.0);
+        QTRY_VERIFY(!evaluate("view.activePlaylist._transitioning").toBool());
+        QTRY_VERIFY(!visualChild(view.get(), "customMedia:b-extra"));
+        evaluate("view.activePlaylist.goTo(2)");
+        QTRY_VERIFY(retained.isNull());
+    }
+    void layoutReconcilesFloatingViewers_data() {
+        QTest::addColumn<bool>("fullscreen");
+        QTest::newRow("floating") << false;
+        QTest::newRow("fullscreen") << true;
+    }
+    void layoutReconcilesFloatingViewers() {
+        QFETCH(bool, fullscreen);
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            view.openPlaylist({slides:[{uid:'plain'},placedSlide('a',0.6),placedSlide('b',0.2)]});
+            var kept = view.completeViewer({stage:view,x:10,y:20,viewerWidth:200,viewerHeight:160,
+                model:{title:'Retained',media:{type:'image',filepath:imageUrl}}});
+            var removed = view.completeViewer({stage:view,x:20,y:30,viewerWidth:200,viewerHeight:160,
+                model:{title:'Removed',media:{type:'image',filepath:imageUrl+'?removed'}}});
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QPointer<QObject> removed = evaluate("removed").toQObject(); QVERIFY(removed);
+        if (fullscreen) {
+            evaluate("view.setFullscreen(kept,true)");
+            QTRY_VERIFY(evaluate("view._fullscreenViewer===kept").toBool());
+        }
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(removed.isNull());
+        QVERIFY(kept);
+        QTRY_COMPARE(kept->property("x").toReal(), 384.0);
+        QTRY_COMPARE(kept->property("viewerWidth").toReal(), 160.0);
+        QCOMPARE(kept->property("y").toReal(), 96.0);
+        QCOMPARE(kept->property("viewerHeight").toReal(), 144.0);
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 1);
+        QVERIFY(!visualChild(view.get(), "customMedia:a-tile"));
+        QVERIFY(evaluate("view._fullscreenViewer===null && !view._scrimShown").toBool());
+        evaluate("view.activePlaylist.next(); view.activePlaylist.prev(); view.activePlaylist.next()");
+        QTRY_COMPARE(kept->property("x").toReal(), 128.0);
+        QCOMPARE(evaluate("view.mediaViewers[0]===kept").toBool(), true);
+        evaluate("view.activePlaylist.goTo(0)");
+        QTRY_VERIFY(kept.isNull());
+    }
+    void layoutMissingFramesCloseViewersAndFinishNavigation() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var a = placedSlide('a',0.1), b = placedSlide('b',0.6);
+            a.layout.frameUid = 'missing'; b.layout.frameUid = 'missing';
+            view.openPlaylist({slides:[a,b]});
+            var removed = view.completeViewer({stage:view,model:{media:{type:'image',filepath:imageUrl}}});
+        )");
+        QPointer<QObject> removed = evaluate("removed").toQObject(); QVERIFY(removed);
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(removed.isNull());
+        QTRY_VERIFY(!evaluate("view.activePlaylist._transitioning").toBool());
+        QVERIFY(!visualChild(view.get(), "customMedia:b-tile"));
+    }
+    void layoutFloatingPlacementsUseFrameBoundsWithoutDuplicates() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var target = placedSlide('wide',0.6);
+            target.layout.frames[0].width = 16; target.layout.frames[0].height = 9;
+            target.layout.frames[0].items.push(Object.assign({},target.layout.frames[0].items[0],{uid:'duplicate',x:0.1}));
+            view.openPlaylist({slides:[{uid:'plain'},target]});
+            var kept = view.completeViewer({stage:view,model:{media:{type:'image',filepath:imageUrl}}});
+            view.activePlaylist.next();
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QTRY_COMPARE(kept->property("x").toReal(), 384.0);
+        QTRY_COMPARE(kept->property("y").toReal(), 132.0);
+        QTRY_COMPARE(kept->property("viewerHeight").toReal(), 108.0);
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 1);
+        QVERIFY(!visualChild(view.get(), "customMedia:wide-tile"));
+        QVERIFY(visualChild(view.get(), "customMedia:duplicate"));
+    }
+    void ambientLayoutNavigationKeepsForegroundViewers() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            view.openPlaylist({slides:[{uid:'foreground'}]});
+            var kept = view.completeViewer({stage:view,x:10,y:20,model:{media:{type:'image',filepath:imageUrl}}});
+            view.showAmbient({ambient:true,slides:[placedSlide('ambient-a',0.1),placedSlide('ambient-b',0.6)]});
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QTest::qWait(50);
+        evaluate("view._ambientPlaylist.next()");
+        QTest::qWait(350);
+        QVERIFY(kept);
+        QCOMPARE(kept->property("x").toReal(), 10.0);
+        QCOMPARE(kept->property("y").toReal(), 20.0);
+    }
+    void layoutKeepsVideoBackendWhileMoving() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var a=placedSlide('a',0.1), b=placedSlide('b',0.6);
+            a.layout.frames[0].items[0].media=videoSlide('a',true).media;
+            b.layout.frames[0].items[0].media=videoSlide('b',true).media;
+            view.openPlaylist({slides:[a,b]});
+        )");
+        QTRY_VERIFY_WITH_TIMEOUT(video("viewer"),10000);
+        QPointer<QObject> backend=video("viewer");
+        QTRY_COMPARE_WITH_TIMEOUT(state(backend),int(QMediaPlayer::PlayingState),10000);
+        QTRY_VERIFY(backend->property("position").toInt()>100);
+        const int position=backend->property("position").toInt();
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(visualChild(view.get(),"customMedia:b-tile"));
+        auto *tile=visualChild(view.get(),"customMedia:b-tile");
+        QTRY_COMPARE(tile->x(),384.0);
+        QVERIFY(backend);
+        QCOMPARE(video("viewer"),backend.data());
+        QVERIFY(backend->property("position").toInt()>=position);
+        QCOMPARE(state(backend),int(QMediaPlayer::PlayingState));
     }
     void layoutPausesBackgroundAndMedia() {
         createView("DsCustomLayoutTemplate", "({slide:layoutSlide()})"); QVERIFY(view);
@@ -2242,6 +2665,57 @@ private slots:
         QVERIFY(pdf->z() > image->z());
         QCOMPARE(underneath.count(), 0);
     }
+    void stageAllowsUnderlyingHorizontalDrag_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::newRow("mouse") << false;
+        QTest::newRow("touch") << true;
+    }
+    void stageAllowsUnderlyingHorizontalDrag() {
+        QFETCH(bool, touch);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                width: 640; height: 480
+                Flickable {
+                    objectName: "underlyingFlickable"
+                    x: 40; y: 60; width: 560; height: 240
+                    contentWidth: 1600; contentHeight: height
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    Rectangle { width: 1600; height: 240; color: "teal" }
+                }
+                // Match the app: the fullscreen stage is a later sibling of the content.
+                DsWaffleStage {
+                    anchors.fill: parent
+                    launcher: null; launcherButtonVisible: false; glassEnabled: false
+                }
+            }
+        )", QUrl("qrc:/stage-underlying-flickable.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        QTest::qWait(50);
+        auto flickable = visualChild(view.get(), "underlyingFlickable"); QVERIFY(flickable);
+        dragAt(QPoint(450, 180), QPoint(-240, 0), touch);
+        QVERIFY2(flickable->property("contentX").toReal() > 50,
+                 "The overlay stage prevented its sibling Flickable from receiving the drag");
+        QCOMPARE(flickable->property("contentY").toReal(), 0.0);
+    }
+    void stageDoubleClickStillOpensLauncher() {
+        createWaffleMenuScene(); QVERIFY(view);
+        QVERIFY(!evaluate("view.stage.activeLauncher.shown").toBool());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+        QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+        QTRY_VERIFY(evaluate("view.stage.activeLauncher.shown").toBool());
+        QCOMPARE(evaluate("view.stage.activeLauncher.x").toInt(), 350);
+        QCOMPARE(evaluate("view.stage.activeLauncher.y").toInt(), 300);
+    }
+
     void stageSelectsCustomViewerByStackingOrder_data() {
         QTest::addColumn<bool>("touch");
         QTest::newRow("mouse") << false;

@@ -174,6 +174,9 @@ Item {
                 if (!item) return;
                 if ("stage" in item) item.stage = Qt.binding(() => pv.templateStage);
                 if ("active" in item) item.active = Qt.binding(() => pv.visible && slot.slotActive && !pv._dismissing);
+                if ("managesStageViewers" in item) item.managesStageViewers = Qt.binding(() => !pv.ambient);
+                if ("slideChangeDuration" in item) item.slideChangeDuration = Qt.binding(() =>
+                    pv._transitionName(pv._slideAt(pv.index)) === "none" ? 0 : pv.transitionDuration);
                 if ("paused" in item) item.paused = Qt.binding(() => pv.paused);
                 if ("playbackSuspended" in item) item.playbackSuspended = Qt.binding(() => pv.playbackSuspended);
                 if ("remainingSeconds" in item) item.remainingSeconds = Qt.binding(() =>
@@ -241,6 +244,8 @@ Item {
         if (pv._transitioning && !pv._reusingTemplate) { transAnim.stop(); pv._finishTransition(); }   // snap to finish, then go
 
         advanceTimer.stop();
+        if (!pv.ambient && pv.templateStage && typeof pv.templateStage.prepareSlideViewers === "function")
+            pv.templateStage.prepareSlideViewers(slide);
         const item = pv._front.templateItem;
         if (pv.visible && item && typeof item.beginSlideChange === "function"
                 && typeof item.slideChangeFinished === "function"
