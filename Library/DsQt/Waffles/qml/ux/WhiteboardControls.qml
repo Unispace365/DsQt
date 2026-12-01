@@ -95,6 +95,7 @@ DsControlSet {
             objectName: "whiteboardDragHandle"
             x: 12; y: 22
             text: qsTr("Move whiteboard toolbar")
+            down: moveDrag.active
             HoverHandler { cursorShape: Qt.OpenHandCursor }
             contentItem: Item {
                 Grid {

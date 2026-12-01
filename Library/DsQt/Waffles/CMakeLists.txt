@@ -9,6 +9,7 @@ find_package(Qt6 6.12
         Qml
         Quick
         CanvasPainter
+        ShaderTools
 )
 
 # WebEngine and Pdf can have different versions from the base Qt SDK.
@@ -36,6 +37,12 @@ qt_add_qml_module(Waffles
     OUTPUT_TARGETS WafflesTargets
     DEPENDENCIES TARGET Core
     SOURCES
+        particles/dsParticleMediaField.h
+        particles/dsParticleMediaField.cpp
+        particles/dsShaderParticleField.h
+        particles/dsShaderParticleField.cpp
+        particles/dsFluidParticleField.h
+        particles/dsFluidParticleField.cpp
         capture/dsCaptureSource.h
         capture/dsCaptureSource.cpp
         capture/dsCaptureSession.h
@@ -63,6 +70,8 @@ qt_add_qml_module(Waffles
         qml/waffles/whiteboard/DsWhiteboard.qml
         qml/ux/TopOuterControls.qml
         qml/waffles/DsController.qml
+        qml/waffles/DsParticleBackground.qml
+        qml/waffles/playlist/DsParticleTextTemplate.qml
         qml/waffles/DsContentState.qml
         qml/waffles/DsGlassBackground.qml
         qml/waffles/DsTheme.qml
@@ -70,12 +79,30 @@ qt_add_qml_module(Waffles
         qml/waffles/DsWaffleStage.qml
         qml/waffles/media_viewer/DsControlSet.qml
         qml/waffles/media_viewer/DsTitledMediaViewer.qml
+        qml/waffles/playlist/DsTemplateFrame.qml
+        qml/waffles/playlist/DsTemplateCard.qml
+        qml/waffles/playlist/DsTemplateMediaTile.qml
+        qml/waffles/playlist/DsTemplateAssetPanel.qml
+        qml/waffles/playlist/DsBaseballCard.qml
+        qml/waffles/playlist/DsCarouselCard.qml
+        qml/waffles/playlist/DsGalleryGridTemplate.qml
+        qml/waffles/playlist/DsCarouselTemplate.qml
+        qml/waffles/playlist/DsBaseballCardsTemplate.qml
+        qml/waffles/playlist/DsCaseStudyTemplate.qml
+        qml/waffles/playlist/DsAgendaTemplate.qml
+        qml/waffles/playlist/DsCollectionsTemplate.qml
+        qml/waffles/playlist/DsMessageTemplate.qml
+        qml/waffles/playlist/DsLogoMediaTemplate.qml
+        qml/waffles/playlist/DsParticleMedia.qml
         qml/waffles/playlist/DsMediaTemplate.qml
         qml/waffles/playlist/DsCustomLayoutTemplate.qml
         qml/waffles/playlist/DsCustomLayoutMedia.qml
         qml/waffles/playlist/DsPlaylistViewer.qml
         qml/waffles/playlist/PresentationController.qml
         qml/waffles/menu_launcher/DsContentLauncher.qml
+        qml/waffles/menu_launcher/DsLauncherHeader.qml
+        qml/waffles/menu_launcher/DsLauncherRow.qml
+        qml/waffles/menu_launcher/DsLauncherIcon.qml
         qml/waffles/menu_launcher/DsSection.qml
         qml/waffles/menu_launcher/DsTestLauncher.qml
 
@@ -85,6 +112,32 @@ qt_add_qml_module(Waffles
         qml/ui/DsPdfViewer.qml
 
     RESOURCES
+        data/images/waffles/templates/flip.svg
+        data/images/waffles/templates/assets.svg
+        data/images/waffles/templates/link.svg
+        data/images/waffles/templates/close.svg
+        data/images/waffles/templates/collections-open-glow.svg
+        data/images/waffles/templates/previous.svg
+        data/images/waffles/templates/next.svg
+        data/images/waffles/content_launcher/back.svg
+        data/images/waffles/content_launcher/back_pressed.svg
+        data/images/waffles/content_launcher/close.svg
+        data/images/waffles/content_launcher/content.svg
+        data/images/waffles/content_launcher/content_selected.svg
+        data/images/waffles/content_launcher/folder.svg
+        data/images/waffles/content_launcher/image.svg
+        data/images/waffles/content_launcher/image_selected.svg
+        data/images/waffles/content_launcher/next.svg
+        data/images/waffles/content_launcher/next_selected.svg
+        data/images/waffles/content_launcher/pdf.svg
+        data/images/waffles/content_launcher/pdf_selected.svg
+        data/images/waffles/content_launcher/playlist.svg
+        data/images/waffles/content_launcher/search.svg
+        data/images/waffles/content_launcher/search_selected.svg
+        data/images/waffles/content_launcher/video.svg
+        data/images/waffles/content_launcher/video_selected.svg
+        data/images/waffles/content_launcher/weblink.svg
+        data/images/waffles/content_launcher/weblink_selected.svg
         data/images/waffles/quick_menu/content.svg
         data/images/waffles/quick_menu/content_disabled.svg
         data/images/waffles/quick_menu/whiteboard.svg
@@ -148,6 +201,34 @@ qt_add_qml_module(Waffles
         data/images/waffles/media/volume.svg
 )
 
+qt_add_shaders(Waffles "dsqt_waffles_particles"
+    PREFIX "/Dsqt/Waffles"
+    BATCHABLE
+    FILES
+        shaders/particleMedia.vert
+        shaders/particleMedia.frag
+        shaders/particleField.vert
+        shaders/particleField.frag
+    OUTPUT_TARGETS WafflesShaderTargets
+)
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.vert.qsb" PROPERTIES QT_RESOURCE_ALIAS "shaders/particleMedia.vert.qsb")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.frag.qsb" PROPERTIES QT_RESOURCE_ALIAS "shaders/particleMedia.frag.qsb")
+qt_target_qml_sources(Waffles RESOURCES
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.vert.qsb"
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleMedia.frag.qsb")
+# Keep compiled shaders in the QML resource archive retained by installed plugins.
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.vert.qsb"
+    PROPERTIES QT_RESOURCE_ALIAS "shaders/particleField.vert.qsb")
+set_source_files_properties(
+    "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.frag.qsb"
+    PROPERTIES QT_RESOURCE_ALIAS "shaders/particleField.frag.qsb")
+qt_target_qml_sources(Waffles
+    RESOURCES
+        "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.vert.qsb"
+        "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/particleField.frag.qsb"
+)
+list(APPEND WafflesTargets ${WafflesShaderTargets})
 set(WafflesTargets ${WafflesTargets} PARENT_SCOPE)
 
 target_link_libraries(Waffles PUBLIC
@@ -171,6 +252,7 @@ target_include_directories(Waffles
         # Subdirectories needed for Qt's metatype system to find headers
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/whiteboard>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/capture>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/particles>
         
         # After installation: use installed location
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>

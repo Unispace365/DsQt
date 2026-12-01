@@ -115,6 +115,12 @@ ECPresenter supplies the stage and an ambient-content callback. Applications can
 reorder or override entries and replace the visual without copying activation
 code. See [quick-menu setup and customization](waffles-implementation-guide.md#6-add-quick-menu-actions-and-whiteboarding).
 
+The content launcher follows the same approach: Waffles owns interaction and
+navigation behavior while applications configure its title, sizing, typography,
+tabs, and icons or replace its header and row visuals. Default launcher icons
+are bundled. See [launcher customization](waffles-implementation-guide.md#configure-and-replace-launcher-visuals);
+Bridge content types and navigation policies remain separate from appearance.
+
 ## Implementation status and remaining work
 
 The working branch is `af/waffle-glass`. It now includes current `main`, with

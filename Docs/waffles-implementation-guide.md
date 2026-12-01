@@ -376,6 +376,109 @@ resource database, and platform ID together. If the expected platform is absent,
 correct the configuration or connect to the correct Bridge; do not modify the
 schema or author duplicate platform content to accommodate the mismatch.
 
+### Configure and replace launcher visuals
+
+`DsContentLauncher` owns browsing, search, row activation, scrolling, dragging,
+the docked keyboard, close/reopen, and blocking input to underlying content.
+Its default header and row are exported as `DsLauncherHeader` and
+`DsLauncherRow`; `DsLauncherIcon` supplies the tinted SVG visual.
+
+Appearance defaults come from `app_settings`, under `[waffles.launcher]`.
+Load the containing TOML file through `engine.extra.app_settings`, as with the
+other Waffles settings. Set values before creating the launcher; restart the
+application after editing TOML. Ordinary QML property assignments override them.
+
+| TOML key | Launcher property | Default |
+| --- | --- | --- |
+| `title` | `title` | `"Content Launcher"` |
+| `width`, `height` | `viewerWidth`, `viewerHeight` | `453`, `762` design units |
+| `fontFamily` | `fontFamily` | `"Roboto"` |
+| `textScale` | `textScale` | `1.0` |
+| `rowHeight` | `rowHeight` | `52` design units, minimum requested row height |
+| `contentTabVisible`, `searchTabVisible` | Same names | `true`, `true` |
+| `iconDirectory` | `iconDirectory` | Empty: use bundled SVGs |
+| `icons` table | `iconOverrides` | Empty map of icon name to URL |
+
+TOML dimensions pass through `DsTheme.dp()`. QML dimension properties use
+logical pixels; use `DsTheme.dp()` explicitly when assigning them. `textScale`
+multiplies launcher text sizes (minimum effective scale `0.5`), in addition to
+the overall theme `uiScale`. Headers and rows grow for text and long labels
+elide within their available width. Provide enough panel height for results
+and the keyboard. Shared loading/empty-state messages and the keyboard retain
+their own typography.
+
+Tab visibility controls the buttons only. `viewMode`, including its default
+`"content"`, and `stage.showLauncher("content" | "search")` remain available.
+Hiding a tab does not restrict content or disable that mode.
+
+```toml
+[waffles.launcher]
+title = "Explore"
+width = 520
+height = 820
+textScale = 1.25
+rowHeight = 64
+icons.search = "%APP%/data/images/brand/search.svg"
+```
+
+All 19 standard launcher SVGs are bundled with Waffles. Individual icon
+overrides take precedence, then `iconDirectory`, then the bundled directory.
+A custom directory should contain the complete set; a missing custom asset
+does not silently fall back. `iconSource(name)` resolves these sources,
+including environment tokens. The stage's separate reopen button uses the
+bundled Content icon; override `stage.launcherButtonIcon` with a URL if needed.
+
+For a different design, set `headerComponent` and/or `rowComponent` on the
+launcher. Each must create an `Item` with an `implicitHeight`; the launcher
+assigns its width and height. Declare the following properties with defaults,
+**not `required`**, because the loader supplies bindings after creation:
+
+| Visual | Properties supplied by the launcher | Behavior contract |
+| --- | --- | --- |
+| Header | `property var launcher: null` | Emit `viewModeRequested(string mode)` with `"content"` or `"search"`. The host retains header dragging. |
+| Row | `property var launcher: null`, `property var entry: null`, `property bool selected: false` | Draw the item. The host handles taps for library, current-playlist, and search rows; custom rows need no tap handler. |
+
+These properties are optional for a purely decorative visual. Bindings stay
+current when launcher properties or row data change. Guard the initial null
+values. Header buttons may handle input to emit mode requests; keep row
+visuals free of input-grabbing controls to preserve the host's row gestures.
+
+```qml
+DsContentLauncher {
+    // stage/model/openRequested are wired as in the standard integration above.
+    title: qsTr("Explore")
+    textScale: 1.25
+    headerComponent: Component {
+        DsLauncherHeader {} // Or an Item implementing the header contract above.
+    }
+    rowComponent: Component {
+        Rectangle {
+            id: row
+            property var launcher: null
+            property var entry: null
+            property bool selected: false
+            implicitHeight: Math.max(DsTheme.dp(64), label.implicitHeight + DsTheme.dp(24))
+            color: selected ? DsTheme.selectedSurface : "transparent"
+            Text {
+                id: label
+                anchors.fill: parent
+                anchors.margins: DsTheme.dp(12)
+                text: row.entry ? row.entry.title : ""
+                color: row.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
+                font.family: row.launcher ? row.launcher.fontFamily : "Roboto"
+                font.pixelSize: row.launcher ? row.launcher.fontSize(18) : DsTheme.dp(18)
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+    }
+}
+```
+
+Appearance settings do not change the Bridge content contract. Configure
+content types, search filters, browse/open policy, and routing in
+`waffles_content.toml` and the application adapter.
+
 ## 5. Register templates and handle hotspots
 
 Register the application's QML Components by renderer name, then let the adapter
@@ -384,17 +487,20 @@ map configured Bridge type IDs to those Components:
 ```qml
 Component { id: mediaTemplate; DsMediaTemplate {} }
 Component { id: customLayoutTemplate; DsCustomLayoutTemplate {} }
+Component { id: particleTextTemplate; DsParticleTextTemplate {} }
 
 DsWaffleStage {
     playlistTemplateByTypeUid: contentModel.templateComponents({
         media: mediaTemplate,
-        customLayout: customLayoutTemplate
+        customLayout: customLayoutTemplate,
+        particleText: particleTextTemplate
     })
 }
 ```
 
 The `[waffles.content.templates."TYPE_UID"]` tables select `renderer = "media"`
-or `"customLayout"`. Additional renderer names need a corresponding application
+or `"customLayout"`; the existing Particle Text type can select `"particleText"`.
+Additional renderer names need a corresponding application
 Component. The settings do not load arbitrary QML filenames. Existing applications
 can still assign `playlistTemplateByTypeUid` directly.
 
@@ -683,6 +789,7 @@ does not replace this connection.
 
 | Setting or property | Consumer | Purpose / status |
 | --- | --- | --- |
+| `[waffles.launcher]` | DsQt | Launcher title, dimensions, typography, tab visibility, and icons. |
 | `[waffles.theme]` | DsQt | Colors, glass, and `uiScale` for interface controls. |
 | `[waffles.viewer]` | DsQt | Viewer size limits, initial dimensions, and open/close animation. |
 | `[waffles.fullscreen]` | DsQt | Fullscreen margins and scrim appearance. |
@@ -697,8 +804,8 @@ does not replace this connection.
 
 Use [theming and settings](waffles-tour/glass-and-theming.html) for detailed
 values. Deploy the application's required icons and fonts as well as the QML
-modules. Standard media/window controls, quick-menu icons, and Roboto are bundled with
-DsQt; application launcher and legacy assets still resolve under `%APP%`.
+modules. Standard media/window controls, launcher and quick-menu icons, and Roboto
+are bundled with DsQt; custom overrides and legacy assets may still use `%APP%`.
 
 ## 9. Verify the integrated application
 
@@ -799,3 +906,204 @@ on hold. Application-schema adoption and device acceptance remain delivery work.
 Consult the reconciled [backlog](waffles-backlog.md) for ownership and status. Use the
 [Source Tour](waffles-tour/index.html) for deeper component details and the
 [installer guide](articles/installer_guide.md) for packaging.
+
+## Fluid particles and Particle Text
+
+`DsFluidParticleField` is a reusable native Qt Quick item. A periodic 2D fluid grid
+uses semi-Lagrangian velocity advection and pressure projection; particles follow
+the field. Batched scene-graph geometry renders small, colored particles. The
+solver has no per-particle QML objects or JavaScript updates and uses Qt Quick's
+default hardware backend. Stop `running` to freeze progress. Hidden/minimized
+windows stop the simulation clock automatically.
+
+`DsParticleBackground` uses `DsShaderParticleField`, a separate GPU renderer.
+Static seed buffers are uploaded on creation and changes to count or item size; each frame
+updates time and appearance uniforms. Seeds fill one connected 3D volume, weighted toward periodic currents with a populated background;
+shader advection and domain warping gather particles into dense curling currents
+with wisps between them. The overscanned domain recirculates continuously, with
+boundary fades hiding individual particle recycling. Indexed quads use four
+vertices and six 16-bit indices per particle, reducing repeated vertex work.
+A fixed camera projects near/far movement with perspective, particle-size changes,
+and distance shading. The fragment shader keeps the individual specks small.
+This is procedural murmuration motion, rather than a neighbour-based boids or
+physical fluid simulation. Qt Shader Tools
+compiles the shaders for Qt Quick's hardware backends. A software backend displays
+only the flat base. Hidden/minimized windows and `running: false` freeze the clock.
+
+`DsParticleBackground` reads `[waffles.particles]` from app settings:
+`backgroundColor`, `colors` (a list of QColor strings), `particleCount`,
+`particleSize` (stage design pixels), `flowSpeed`, `brightness`, and
+`colorTransitionSeconds`, `depthStrength`, and `swarmScale`. Defaults are 450,000
+particles, size 1.2, speed 0.12, brightness 1.0, eight seconds per colour step,
+depth strength 1.35, and swarm scale 1.15. `flowSpeed` controls collective travel
+and local motion: 0 freezes it, 0.12 is the slow default, 0.25 is quarter speed,
+and 1.0 is the original pace. The range is 0–4 and non-finite values
+are ignored. Colour-transition timing is independent. `depthStrength` (0–2) controls perspective and distance shading;
+zero gives an orthographic view. `swarmScale` (0.25–2.5) controls flow-structure
+size. Counts clamp to 100–1,000,000;
+transition times clamp to 0.05–3,600 seconds. Invalid/empty palettes use white.
+Periodic material colours travel with the deforming volume, keeping moving regions
+coherent through the connected currents and smooth transitions through the
+palette in list order. Colour timing is independent of motion speed. A single
+colour stays constant. `animated: false` hides/stops particles and preserves the
+flat base. Particle Text uses the same `DsShaderParticleField` renderer, palette,
+particle size, speed and depth settings. Gathering and release curve along the
+native current before settling into filled, crisp glyphs.
+
+`DsParticleTextTemplate` forms text in an opaque particle field and reads
+`slide.record.particle_text`. Register its Component against the application's
+Particle Text type ID; the downstream-demo type is `ScCWZMV8UNbx`.
+Appearance comes from `[waffles.particles]`. Settings under
+`[waffles.particleText]` include `textColor`, `fontFamily`, `fontPixelSize` (maximum size),
+`formationDelaySeconds` (0), `formationSeconds`,
+`dissolveSeconds`, `dissolveLeadSeconds`, `solidFillEnabled` (true),
+`solidFillStart` (0.75), `solidFillEnd` (1.0), and `particleDensity` (1.0). Properties can override settings
+per instance. Text wraps and shrinks to fit. Shaped glyph clusters preserve
+ligatures/combining marks. By default, a display-resolution glyph mask fades in
+between 75% and 100% of each letter's formation, with the recruited particles
+fading out by the same amount. Set `solidFillEnabled = false` to keep the letters
+made of particles throughout their hold. The thresholds are fractions of each
+letter's progress, clamped to 0-1; reversed values are used in ascending order,
+and equal values switch instantly. Non-finite values are ignored. These settings
+can change while paused without restarting formation, the flow clock or recruitment.
+They do not change the formation deadline or dissolve duration. Formation borrows existing seeds from
+near the letters. The budget is 1.25 times `particleDensity` times glyph ink area
+divided by particle size squared, capped at 65,536 and half the field for very
+small particle counts. `particleDensity` is a letter-only multiplier: 0.5 recruits
+half the particles, 2 doubles them, and 4 quadruples them until a cap is reached.
+The range is 0.1-16; non-finite values are ignored. Changing density rebuilds
+recruitment once, including while paused, without restarting formation or the
+flow clock. It does not increase total field count or alter sprite size. It is
+independent of field density above that safety limit. The remaining seeds retain
+their native paths, palette, size and clock throughout formation and hold. Only
+borrowed seeds gather and dissolve; no second particle population is spawned.
+Each recruited seed receives a destination from spatially stratified glyph ink.
+Small regions receive slightly randomized points inside the outline, including
+subpixel positions at high densities. Balanced spatial matching pairs nearby
+borrowers and destinations without reusing a small set of landing points. Thin
+strokes and counters retain their shaped outlines. Target generation and matching
+run only when recruitment changes; gathering and release retain the native GPU current.
+`textParticleBudget` and `recruitedParticleCount` expose the budget and active
+assignment count on `DsShaderParticleField`; `meanRecruitmentDistance` reports
+the average pickup-to-target distance in design pixels. Recruitment runs once when geometry
+changes in C++; per-frame flow and gathering remain on the GPU.
+
+Particle setup reuses deterministic seed data (at most one million four-float
+seeds, about 16 MB), up to 64 MiB of prepared glyph payloads and up to 16 MiB
+of destination templates. Layout/destination caches also have entry limits and
+use least-recently-used eviction. Live fields retain their own referenced data;
+transient copies and GPU geometry are additional to these CPU cache budgets.
+Keys include text, font, text colour, item dimensions, device pixel ratio and
+font-database generation; destination keys also include the glyph and effective
+quota. Font-database changes invalidate cached text data. The caches are
+process-local and synchronized; graphics resources are not shared across windows.
+
+Nearby particle selection and spatial matching always use the current flow.
+Existing meshes are reused when only recruitment changes, updating old/new
+borrower targets rather than regenerating the full field. `form()` refreshes
+random letter timings while reusing prepared outlines/masks. `setupStatistics()`
+reports layout/seed/destination hits, stage timings, mesh reuse and cache payload
+sizes for diagnostics. `clearSetupCaches()` clears shared CPU entries; active
+fields keep their referenced data until the next invalidation or activation.
+
+Set `DsWaffleStage.particleBackground` to the background component and bind that
+component's `suspended` to the stage's `particleBackgroundSuspended`. With
+`DsParticleBackground`, the stage leases the actual persistent field and its
+isolated render layer to one Particle Text instance at a time. Its visual parent
+moves into the template while object ownership stays with the background; after
+the letters dissolve, the same field returns home. Motion/palette clocks and
+native particle buffers remain intact. Entry and close do not fade that shared
+field to black. The template stays opaque while releasing its letters.
+Consecutive Particle Text slides in one playlist reuse the renderer, dissolve
+old letters, and form the latest requested text. Other incoming templates retain
+their normal transitions. Idle dismissal waits for release and the wake gesture.
+Standalone Particle Text also works without a stage; stages with a custom
+background that lacks shared-field support retain the clock-handoff fallback.
+
+`formationDelaySeconds` adds a flow-only wait before the random letter timing
+begins. It defaults to 0 and clamps to 0-300 seconds; direct C++ non-finite
+values are ignored (the template normalizes non-finite settings to 0). No
+particles gather and no solid glyph mask appears during the wait. The wait is
+captured when `form()` runs, so changing this setting affects the next activation.
+Pause, playback suspension and hidden/minimized playback freeze the wait. A
+flow-clock handoff does not consume the remaining wait. Navigating away during
+the wait cancels it immediately, without a letter dissolve.
+
+Every activation randomizes glyph start/completion times. `formationSeconds`
+is the entire message's gathering duration after the delay, never multiplied by
+character count. Pause and playback suspension freeze progress. Ambient hold
+reserves at least delay plus formation plus the configured lead. A positive `dissolveLeadSeconds` starts release that
+many seconds before scheduled advancement; zero waits for exit/navigation.
+
+Playlist templates may optionally implement `beginExit()` returning remaining
+exit milliseconds, `remainingSeconds` for ambient timing (-1 for manual/paused),
+and `minimumHoldSeconds`. `DsPlaylistViewer` reveals the incoming slide
+immediately and retains an outgoing template for at least its requested exit
+time, crossfading it on top. Particle Text therefore dissolves into its own
+fluid scene while the next slide appears. Its background is opaque while active;
+the entire outgoing layer fades during transition. Rapid navigation completes
+the old handoff before starting the next one. Templates without these optional
+hooks retain their existing transition and hold behavior.
+
+Particle text is implemented independently from the canonical CMS package:
+registering it does not add fields/types to a deployed Bridge schema.
+
+Consuming applications must use a DsQt build containing these components. An
+older registry package cannot supply newly added QML types; publish a matching
+package before switching an application from a local development prefix back
+to a registry preset.
+
+
+## Figma template renderers and particle media
+
+The Waffles module supplies `DsGalleryGridTemplate`, `DsCarouselTemplate`,
+`DsBaseballCardsTemplate`, `DsCaseStudyTemplate`, `DsAgendaTemplate`,
+`DsCollectionsTemplate`, `DsMessageTemplate`, and `DsLogoMediaTemplate`.
+Register Components by renderer name in `DsContentLauncherModel.templateComponents()`;
+map schema type IDs in `[waffles.content.templates."TYPE_UID"]`. Type IDs stay in the
+application settings, not the renderer implementation. Existing Media, Custom Layout
+and Particle Text registrations continue to work.
+
+`slidesFor()` adds a `templateData` descriptor containing the header, ordered `items`,
+and, for Case Study, independent `cards` and `mediaItems` arrays. Each entry carries
+its UID, title, raw record, media descriptor, local thumbnail, destination, and optional
+`assets`. Configure `slots = { items = "SLOT_UID" }` (or `cards`, `collections`, and
+`media` as appropriate); `assetSlot` selects nested supporting media. This keeps
+record-slot resolution in the Bridge adapter and all visuals independent of Bridge.
+
+All new renderers honor `active`, `paused`, and `playbackSuspended`.
+`DsPlaylistViewer` supplies the optional `stage` context and routes `mediaRequested`
+through the stage to existing floating media viewers. `contentRequested` continues
+through the application's destination resolver. Collections group the viewers they
+open, allowing the collection close control to close that group.
+
+The shared frame, cards, media tiles and asset panel use the Waffles theme. Template
+fonts can be configured with `[waffles.templates] fontFamily = "Roboto"`.
+Missing renderers still use the application's fallback component.
+
+### Particle images and live video
+
+Set the Logo / Media record's `effect` to `particles`. `DsParticleMedia` captures its
+media surface into a bounded GPU texture and `DsParticleMediaField` samples that
+texture in a scene-graph shader. It does not read decoded video frames back to the CPU
+or move individual particles in JavaScript. Geometry changes only when density changes.
+Static images form into a solid image; video remains a moving particle representation.
+Navigation triggers dissolution while the incoming slide appears.
+
+```toml
+[waffles.particleMedia]
+particleCount = 135000
+particleSize = 0.8
+flockStrength = 1.0
+formationSeconds = 2.5
+dissolveSeconds = 1.5
+dissolveLeadSeconds = 1.5
+```
+
+`particleCount` is clamped to 1–1,000,000. `particleSize` is a relative diameter in
+reference units at the 616-pixel preview width (range 0.1–8); it scales with the media
+surface. `flockStrength` ranges from 0 (faithful placement) to 1 (full flock motion).
+These settings are independent of background particles and Particle Text. The source
+texture is capped at 2048 pixels per dimension. Playback/animation suspension retains
+the media position and particle phase. GPU rendering requires a hardware scene-graph
+backend; software-backend tests cover the non-rendering contract separately.

@@ -412,10 +412,46 @@ QtObject {
                 "disableTransition": !!(rec && rec[adapter.disableTransitionField]),
                 "transition":        (rec && rec[adapter.transitionField]) ? ("" + rec[adapter.transitionField]) : "",
                 "record":            rec,
-                "layout":            adapter.layoutFor(rec)
+                "layout":            adapter.layoutFor(rec),
+                "templateData":      adapter.templateDataFor(rec)
             });
         }
         return out;
+    }
+
+    // Plain descriptors keep the Waffles renderers independent of Bridge and schema IDs.
+    // Slot IDs are configured per type; child order is preserved within every slot.
+    function templateDataFor(record) {
+        if (!record) return null;
+        const definition = adapter.templateDefinitions[record.type_uid] || {};
+        const slots = definition.slots || {};
+        function entries(parent, slotUid) {
+            return adapter._resolveChildren(parent).filter(item => !slotUid || item.record.parent_slot === slotUid);
+        }
+        function entry(item, includeAssets) {
+            const rec = item.record || {};
+            const media = item.media;
+            const preview = rec.media_preview || rec.back_media_preview;
+            function imageSource(value) {
+                return value && (value.type === "image" || value.type === "vector") ? value.filepath || "" : "";
+            }
+            const result = { uid: item.uid, title: item.title, record: rec, media: media,
+                thumbnail: imageSource(preview) || imageSource(media),
+                destination: adapter._uidsFromField(rec.destination)[0] || "", assets: [] };
+            if (includeAssets)
+                result.assets = entries(rec, definition.assetSlot).filter(child => !!child.media).map(child => entry(child, false));
+            if (imageSource(rec.cover_media)) result.thumbnail = imageSource(rec.cover_media);
+            if (!result.thumbnail && result.assets.length) result.thumbnail = result.assets[0].thumbnail;
+            return result;
+        }
+        const result = { headline: record.headline || "", subHeadline: record.sub_headline || "",
+            items: entries(record, slots.items || slots.cards || slots.collections).map(item => entry(item, true)),
+            cards: [], mediaItems: [] };
+        if (definition.renderer === "caseStudy") {
+            result.cards = entries(record, slots.cards).map(item => entry(item, false));
+            result.mediaItems = entries(record, slots.media).filter(item => !!item.media).map(item => entry(item, false));
+        }
+        return result;
     }
 
     // Bridge exposes COMPOSITE_AREA values on each media child as <frame uid>_x/y/w/h.

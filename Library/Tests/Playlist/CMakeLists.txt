@@ -10,5 +10,5 @@ add_test(NAME test_ds_playlist COMMAND test_ds_playlist
     -o "${CMAKE_CURRENT_BINARY_DIR}/playlist-results.txt,txt" -o -,txt)
 set_tests_properties(test_ds_playlist PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_IM_MODULE=qtvirtualkeyboard"
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QUICK_CONTROLS_STYLE=Basic;QT_IM_MODULE=qtvirtualkeyboard"
     TIMEOUT 600)

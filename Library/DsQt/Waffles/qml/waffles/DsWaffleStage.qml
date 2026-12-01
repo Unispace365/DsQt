@@ -57,6 +57,38 @@ Item {
     property var _fsController: null
 
     // --- Ambient Playlist
+    // A single visible particle field owns the shared flow clock at a time.
+    property Item particleBackground: null
+    readonly property bool particleBackgroundSuspended: _particleFlowOwner !== null
+    property var _particleFlowOwner: null
+    property var _particleFlowState: ({})
+    property Item _particleBackgroundHome: null
+    function acquireParticleFlow(owner) {
+        if (wafflesRoot._particleFlowOwner && wafflesRoot._particleFlowOwner !== owner)
+            return null;
+        const state = wafflesRoot.particleBackground
+            ? wafflesRoot.particleBackground.field.flowState() : wafflesRoot._particleFlowState;
+        wafflesRoot._particleFlowOwner = owner;
+        const bg = wafflesRoot.particleBackground;
+        if (bg && "flowOwner" in bg) {
+            if (!wafflesRoot._particleBackgroundHome) wafflesRoot._particleBackgroundHome = bg.parent;
+            bg.flowOwner = owner;
+            bg.parent = owner;
+        }
+        return state;
+    }
+    function releaseParticleFlow(owner, state) {
+        if (wafflesRoot._particleFlowOwner !== owner) return;
+        wafflesRoot._particleFlowState = state;
+        const bg = wafflesRoot.particleBackground;
+        if (bg && "flowOwner" in bg) {
+            bg.parent = wafflesRoot._particleBackgroundHome;
+            bg.flowOwner = null;
+        } else if (bg) {
+            bg.field.restoreFlowState(state);
+        }
+        wafflesRoot._particleFlowOwner = null;
+    }
     property var _ambientPlaylist: null
     readonly property bool ambientShown: _ambientPlaylist !== null
     readonly property bool foregroundPlaybackSuspended: _foregroundPlaybackSuspended
@@ -77,6 +109,124 @@ Item {
     // Templates request destinations; the app resolves them without coupling Waffles to Bridge.
     signal playlistRequested(var target)
     signal contentRequested(var target)
+    property var _templateMediaGroups: ({})
+    property var _slideViewerMoves: []
+    property var _slideClosingViewers: []
+    function _stopSlideViewerMoves(viewer) {
+        const keep = [];
+        for (const move of wafflesRoot._slideViewerMoves) {
+            if (!move) continue;
+            if (!viewer || move.viewer === viewer) {
+                move.stop();
+                move.destroy();
+            } else keep.push(move);
+        }
+        wafflesRoot._slideViewerMoves = keep;
+    }
+    function prepareSlideViewers(slide) {
+        wafflesRoot._stopSlideViewerMoves(null);
+        wafflesRoot._pendingMediaLayout = "";
+        wafflesRoot.mediaLayoutDelay.stop();
+        if (!slide || !slide.layout)
+            wafflesRoot.syncSlideViewers([], wafflesRoot, 0);
+    }
+    function syncSlideViewers(entries, canvas, duration) {
+        wafflesRoot._stopSlideViewerMoves(null);
+        const claimed = [];
+        const closing = wafflesRoot._slideClosingViewers.filter(viewer => viewer);
+        wafflesRoot._slideClosingViewers = closing;
+        const key = media => media && media.filepath
+            ? JSON.stringify([String(media.filepath), media.type || ""]) : "";
+        for (const viewer of wafflesRoot.mediaViewers.slice()) {
+            if (closing.indexOf(viewer) >= 0) continue;
+            const media = viewer.model ? viewer.model.media : null;
+            const index = entries.findIndex((entry, i) => claimed.indexOf(i) < 0
+                && key(media) && key(entry.media) === key(media));
+            if (index < 0) {
+                wafflesRoot.closeViewer(viewer);
+                continue;
+            }
+            claimed.push(index);
+            if (viewer === wafflesRoot._fullscreenViewer) {
+                _fsAnim.stop();
+                const point = viewerLayer.mapFromItem(viewer.parent, viewer.x, viewer.y);
+                viewer.parent = viewerLayer;
+                viewer.x = point.x;
+                viewer.y = point.y;
+                viewer.fullscreen = false;
+                wafflesRoot._fullscreenViewer = null;
+                wafflesRoot._fsOriginalParent = null;
+                wafflesRoot._scrimShown = false;
+                wafflesRoot._hideController();
+            }
+            const entry = entries[index];
+            const rect = viewer.parent.mapFromItem(canvas, entry.x * canvas.width,
+                entry.y * canvas.height, entry.w * canvas.width, entry.h * canvas.height);
+            const oldWidth = viewer.viewerWidth, oldHeight = viewer.viewerHeight;
+            viewer.sizeToMedia = false;
+            viewer.matchAspectRatio = false;
+            viewer.minWidth = Math.min(viewer.minWidth, rect.width);
+            viewer.minHeight = Math.min(viewer.minHeight, rect.height);
+            viewer.maxWidth = Math.max(viewer.maxWidth, rect.width);
+            viewer.maxHeight = Math.max(viewer.maxHeight, rect.height);
+            viewer.viewerWidth = oldWidth;
+            viewer.viewerHeight = oldHeight;
+            const move = slideViewerMove.createObject(wafflesRoot, {
+                viewer: viewer, destination: rect, durationMs: Math.max(0, duration)});
+            if (move) {
+                wafflesRoot._slideViewerMoves.push(move);
+                move.start();
+            }
+        }
+        wafflesRoot.rebuildGlass();
+        return claimed;
+    }
+    Component {
+        id: slideViewerMove
+        ParallelAnimation {
+            id: move
+            required property Item viewer
+            required property rect destination
+            property int durationMs: 0
+            NumberAnimation { target: move.viewer; property: "x"; to: move.destination.x; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "y"; to: move.destination.y; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "viewerWidth"; to: move.destination.width; duration: move.durationMs; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: move.viewer; property: "viewerHeight"; to: move.destination.height; duration: move.durationMs; easing.type: Easing.InOutQuad }
+        }
+    }
+    function openTemplateMedia(item, placement) {
+        const p = placement || {};
+        if (p.closeGroup) {
+            for (const viewer of (wafflesRoot._templateMediaGroups[p.closeGroup] || []))
+                if (viewer) wafflesRoot.closeViewer(viewer);
+            delete wafflesRoot._templateMediaGroups[p.closeGroup];
+            return;
+        }
+        if (!item || !item.media) return;
+        const props = Object.assign({model: {title: item.title || "", media: item.media},
+            stage: wafflesRoot, matchAspectRatio: true, mediaFillMode: Image.PreserveAspectFit,
+            pinchEnabled: true}, p);
+        delete props.collectionUid;
+        // Aspect fitting uses imageWidth, and may otherwise replace the supplied size
+        // with the stage's general floating-viewer default when media finishes loading.
+        if (p.viewerWidth !== undefined) {
+            props.imageWidth = p.viewerWidth;
+            props.webWidth = p.viewerWidth;
+            props.maxWidth = Math.max(1, p.viewerWidth);
+            props.minWidth = Math.min(wafflesRoot.viewerMinWidth, props.maxWidth);
+        }
+        if (p.viewerHeight !== undefined) {
+            props.webHeight = p.viewerHeight;
+            props.maxHeight = Math.max(1, p.viewerHeight);
+            props.minHeight = Math.min(wafflesRoot.viewerMinHeight, props.maxHeight);
+        }
+        const viewer = wafflesRoot.completeViewer(props);
+        if (viewer && p.collectionUid) {
+            const group = wafflesRoot._templateMediaGroups[p.collectionUid] || [];
+            group.push(viewer);
+            wafflesRoot._templateMediaGroups[p.collectionUid] = group;
+        }
+    }
     // Emitted only after successful playback creation, regardless of the navigation source.
     signal playlistOpened(var item, bool ambient)
 
@@ -84,6 +234,7 @@ Item {
     // Show a small floating button on the stage to summon the launcher when it has been
     // hidden via its close button. Apps that don't want it can set this to false.
     property bool launcherButtonVisible: true
+    property url launcherButtonIcon: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg"
 
     // Floating virtual keyboard (for text entry over non-launcher viewers, e.g. web). Toggled by
     // the web controls' keyboard button (DsMediaControls). Hosted on modal3 so it floats above
@@ -218,8 +369,6 @@ Item {
         };
         createMenu();
     }
-
-    TapHandler {}
 
     // Holder for the cumulative composite chain. Each slot is a stage-sized texture of
     // everything beneath one participant. It must actually be in the render tree for its
@@ -453,7 +602,7 @@ Item {
             anchors.centerIn: parent
             width: 36
             height: 36
-            source: Ds.env.expandUrl("%APP%/data/images/waffles/content_launcher/content.svg")
+            source: wafflesRoot.launcherButtonIcon
             preferredRendererType: VectorImage.CurveRenderer
             layer.enabled: true
             layer.effect: MultiEffect {
@@ -715,7 +864,7 @@ Item {
             });
     }
 
-    function completeViewer(viewerProps: var) {
+    function completeViewer(viewerProps: var): var {
         if (viewer.status == Component.Ready) {
             // Resolve layer (default "viewer"). The `layer` field is consumed by the stage and
             // stripped before forwarding to createObject so it doesn't try to set a non-existent
@@ -745,19 +894,25 @@ Item {
                 selectViewer(viewerInstance);
                 if (viewerInstance.playEnter)
                     viewerInstance.playEnter();
+                return viewerInstance;
             }
         } else if (viewer.status === Component.Error) {
             console.log("Error loading component:", viewer.errorString());
         }
+        return null;
     }
 
     // Closes a viewer: clears selection if it was selected, plays its exit animation, then
     // destroys it. Destruction triggers its layer's onChildrenChanged → rebuildGlass.
     function closeViewer(v) {
-        if (!v)
+        wafflesRoot._slideClosingViewers = wafflesRoot._slideClosingViewers.filter(viewer => viewer);
+        if (!v || wafflesRoot._slideClosingViewers.indexOf(v) >= 0)
             return;
+        wafflesRoot._slideClosingViewers.push(v);
+        wafflesRoot._stopSlideViewerMoves(v);
         // If the viewer being closed is fullscreen, tear down the scrim + controller first.
         if (v === _fullscreenViewer) {
+            _fsAnim.stop();
             _hideController();
             _scrimShown = false;
             _fullscreenViewer = null;
@@ -972,6 +1127,9 @@ Item {
             "transitionDuration": (props && props.transitionDuration !== undefined) ? props.transitionDuration : wafflesRoot.playlistTransitionDuration
         };
         let ambientInst = wafflesRoot.playlistViewer.createObject(layer, p);
+        if (ambientInst && "templateStage" in ambientInst) ambientInst.templateStage = wafflesRoot;
+        if (ambientInst && ambientInst.mediaRequested)
+            ambientInst.mediaRequested.connect((item, placement) => wafflesRoot.openTemplateMedia(item, placement));
         if (!ambientInst) {
             console.warn("showAmbient: failed to create playlist viewer");
             wafflesRoot._ambientPlaylist = oldAmbientViewer;                 // creation failed — keep the old
@@ -1002,7 +1160,16 @@ Item {
 
         const viewer = wafflesRoot._ambientPlaylist;
         viewer.paused = true;
-        viewer.opacity = 0; // Existing Behavior animates the fade.
+        if (typeof viewer.prepareDismiss === "function" && typeof viewer.dismissalReady === "function") {
+            viewer.dismissalReady.connect(function () {
+                if (wafflesRoot._ambientPlaylist !== viewer) return;
+                wafflesRoot._ambientFadeFinished = true;
+                wafflesRoot._finishAmbientClose();
+            });
+            viewer.prepareDismiss();
+            return;
+        }
+        viewer.opacity = 0; // Custom viewers retain their own opacity behavior.
 
         ambientCloseTimer.interval = viewer.fadeMs + 50;
         ambientCloseTimer.start();
@@ -1071,6 +1238,9 @@ Item {
             "transitionDuration": (props && props.transitionDuration !== undefined) ? props.transitionDuration : wafflesRoot.playlistTransitionDuration
         };
         let inst = wafflesRoot.playlistViewer.createObject(layer, p);
+        if (inst && "templateStage" in inst) inst.templateStage = wafflesRoot;
+        if (inst && inst.mediaRequested)
+            inst.mediaRequested.connect((item, placement) => wafflesRoot.openTemplateMedia(item, placement));
         if (!inst) {
             console.warn("openPlaylist: failed to create playlist viewer");
             wafflesRoot._activePlaylist = oldViewer;                 // creation failed — keep the old
@@ -1275,6 +1445,12 @@ Item {
 
     TapHandler {
         target: null
+        onGrabChanged: (transition, eventPoint) => {
+            // Observe taps without accepting the initial mouse press: the stage can
+            // overlay sibling Flickables which still need normal event delivery.
+            if (transition === PointerDevice.GrabPassive)
+                eventPoint.accepted = false;
+        }
         onTapped: (point, button) => {
             // While fullscreen the scrim handles taps (margin tap exits); ignore stage taps.
             if (wafflesRoot._fullscreenViewer)

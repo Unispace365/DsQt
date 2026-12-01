@@ -1,7 +1,11 @@
 #include <QtTest>
 #include <QApplication>
 #include <QFile>
+#include <QScopeGuard>
 #include <QImage>
+#include <QPainter>
+#include <QTextLayout>
+#include <QFontDatabase>
 #include <QInputMethod>
 #include <QJSValue>
 #include <QMediaPlayer>
@@ -9,22 +13,57 @@
 #include <QQmlAbstractUrlInterceptor>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScreen>
+#include <QSGRendererInterface>
+#include <QSGTextureProvider>
+#include <QSGTexture>
+#include <atomic>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QTemporaryFile>
 #include <QtQml/qqmlextensionplugin.h>
 #include <core/dsQmlApplicationEngine.h>
 #include <core/dsQmlEnvironment.h>
 #include <ui/dsQmlClusterManager.h>
+#include <settings/dsSettings.h>
+#include <particles/dsFluidParticleField.h>
+#include <particles/dsShaderParticleField.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <memory>
 
 Q_IMPORT_QML_PLUGIN(Dsqt_WafflesPlugin)
 Q_IMPORT_QML_PLUGIN(Dsqt_CorePlugin)
+
+namespace {
+bool isCiRun() {
+    const QString value = qEnvironmentVariable("CI").trimmed().toLower();
+    return (!value.isEmpty() && value != "false" && value != "0")
+        || qEnvironmentVariable("GITHUB_ACTIONS") == "true";
+}
+
+bool localDiagnosticsEnabled() {
+    return !isCiRun() && qEnvironmentVariable("DSQT_RUN_LOCAL_DIAGNOSTICS") == "1";
+}
+
+QString localDiagnosticOutput(const char *name) {
+    return localDiagnosticsEnabled() ? qEnvironmentVariable(name) : QString();
+}
+}
 
 // Real media URL resolution requires the application's DsQt engine, which the
 // stock Qt Quick Test runner does not construct. Only initialize its local
 // environment service; these tests must not start app settings or networking.
 class PlaylistEngine : public dsqt::DsQmlApplicationEngine {
 public:
-    PlaylistEngine() { mQmlEnv = new dsqt::DsQmlEnvironment(this); }
+    PlaylistEngine() {
+        mQmlEnv = new dsqt::DsQmlEnvironment(this);
+        idle()->setIdleTimeout(60000);
+    }
 };
 
 class PlaylistTest : public QObject {
@@ -49,6 +88,16 @@ class PlaylistTest : public QObject {
         auto result = engine.evaluate(script);
         if (result.isError()) QTest::qFail(qPrintable(result.toString()), __FILE__, __LINE__);
         return result;
+    }
+    QByteArray menuFixture(QByteArray source) {
+        // Replay the pre-change visual for controlled comparison without changing the library.
+        const QString legacy = qEnvironmentVariable("DSQT_MENU_LEGACY_DIR");
+        if (!legacy.isEmpty()) {
+            source.replace("import Dsqt.Core", QByteArray("import Dsqt.Core\nimport \"")
+                + QUrl::fromLocalFile(legacy).toEncoded() + "\" as Legacy");
+            source.replace("DsQuickMenu {", "Legacy.DsQuickMenu {");
+        }
+        return source;
     }
     void createView(const QString &type, const QString &properties) {
         QQmlComponent component(&engine);
@@ -75,6 +124,88 @@ class PlaylistTest : public QObject {
     int state(QObject *player) { return player->property("playbackState").toInt(); }
     QPointingDevice *touchDevice = QTest::createTouchDevice();
 
+    void createCollectionsScene(int count = 6) {
+        QFontDatabase::addApplicationFont(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf");
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                id: scene
+                width: 1600; height: 900
+                launcher: null; launcherButtonVisible: false; glassEnabled: false
+                viewerEnterAnimation: 0; viewerExitAnimation: 0
+                readonly property alias collections: collectionTemplate
+                backgroundContent: [Rectangle { anchors.fill: parent; color: "black" }]
+                DsCollectionsTemplate {
+                    id: collectionTemplate
+                    anchors.fill: parent
+                    stage: scene
+                    onMediaRequested: (item, placement) => scene.openTemplateMedia(item,
+                        Object.assign({viewerWidth: 200, viewerHeight: 120}, placement))
+                }
+            }
+        )", QUrl("qrc:/collections-regression.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        window.resize(1600,900);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        engine.globalObject().setProperty("collectionCount",count);
+        evaluate(R"(
+            var collectionItems=[];
+            for (let i=0;i<collectionCount;++i) {
+                const assets=[];
+                for(let j=0;j<4;++j) assets.push({uid:'asset-'+j,title:'Asset '+j,thumbnail:imageUrl,
+                    media:{type:'image',filepath:imageUrl}});
+                collectionItems.push({uid:'collection-'+i,title:i===0?'Google Cloud Space Munich':'Collection '+i,assets:assets});
+            }
+            view.collections.slide={uid:'collections',templateData:{headline:'This is a Collections Template',
+                subHeadline:'You can add as many collections as you want, tapping collection opens loose floating assets',
+                items:collectionItems}};
+        )");
+        QCoreApplication::processEvents();
+    }
+    void createLayoutTransitionScene() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                id: stage
+                width: 640; height: 480
+                launcher: null; launcherButtonVisible: false; glassEnabled: false
+                playlistFadeMs: 0; playlistTransitionDuration: 240
+                viewerEnterAnimation: 0; viewerExitAnimation: 0
+                playlistViewer: Component { DsPlaylistViewer { transitionDuration: 240; fadeMs: 0 } }
+                playlistTemplateByTypeUid: ({custom: customTemplate})
+                property Component customTemplate: Component { DsCustomLayoutTemplate {} }
+            }
+        )", QUrl("qrc:/layout-transition-regression.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view", engine.newQObject(view.get()));
+        evaluate(R"(
+            function placedSlide(uid, x, extra) {
+                const slide = layoutSlide();
+                slide.uid = uid;
+                slide.typeUid = 'custom';
+                slide.layout.background = null;
+                const tile = slide.layout.frames[0].items[0];
+                tile.uid = uid + '-tile';
+                tile.x = x; tile.y = 0.2; tile.w = 0.25; tile.h = 0.3;
+                tile.media = {type:'image', filepath:imageUrl};
+                if (extra) slide.layout.frames[0].items.push(Object.assign({}, tile, {
+                    uid:uid+'-extra', x:0.1, media:{type:'image',filepath:imageUrl+'?extra'}}));
+                return slide;
+            }
+        )");
+    }
     void createAmbientWakeScene() {
         QQmlComponent component(&engine);
         component.setData(R"(
@@ -280,11 +411,61 @@ class PlaylistTest : public QObject {
         QTest::qWait(300);
     }
 
-    void createPanelScene(const QString &type, bool overPdf = false) {
+    void createPanelScene(const QString &type, bool overPdf = false, bool customLauncher = false) {
         createMediaScene({}, {}, overPdf); QVERIFY(view);
         auto mediaViewer = visualChild(view.get(), "pdfViewer"); QVERIFY(mediaViewer);
         mediaViewer->setProperty("contentLocked", true);
         mediaViewer->setVisible(overPdf);
+        const QString panelType = type == "launcher-custom" ? "launcher" : type;
+        QByteArray launcherVisuals;
+        if (customLauncher || type == "launcher-custom") launcherVisuals = R"(
+            headerComponent: Component {
+                Item {
+                    id: customHeader; objectName: "customLauncherHeader"
+                    property var launcher: null
+                    signal viewModeRequested(string mode)
+                    implicitHeight: 130
+                    Text {
+                        anchors.top: parent.top; anchors.topMargin: 28
+                        anchors.left: parent.left; anchors.leftMargin: 24
+                        text: customHeader.launcher ? customHeader.launcher.title : ""
+                        color: "white"
+                    }
+                    Row {
+                        x: 24; y: 80; spacing: 14
+                        Repeater {
+                            model: ["Content", "Search"]
+                            delegate: Rectangle {
+                                required property string modelData
+                                property string label: modelData
+                                width: 130; height: 46; color: "#31556b"
+                                Text { anchors.centerIn: parent; text: parent.label; color: "white" }
+                                TapHandler {
+                                    gesturePolicy: TapHandler.ReleaseWithinBounds
+                                    onTapped: customHeader.viewModeRequested(parent.label.toLowerCase())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            rowComponent: Component {
+                Rectangle {
+                    id: customRow; objectName: "customLauncherRow"
+                    property var launcher: null
+                    property var entry: null
+                    property bool selected: false
+                    implicitHeight: 64; color: "#253848"
+                    Text {
+                        anchors.fill: parent; anchors.margins: 12
+                        text: customRow.entry ? customRow.entry.title : ""
+                        font.pixelSize: customRow.launcher ? customRow.launcher.fontSize(14) : 14
+                        color: "white"; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+                    }
+                    // No input handler: activation must remain in DsContentLauncher.
+                }
+            }
+        )";
         const QMap<QString, QByteArray> panels = {
             {"launcher", R"(
                 DsContentLauncher {
@@ -293,6 +474,7 @@ class PlaylistTest : public QObject {
                     stage: null; model: adapter; glassEnabled: false
                     Component.onCompleted: { x = 100; y = 20 }
                     onOpenRequested: host.actions++
+        )" + launcherVisuals + R"(
                 }
             )"},
             {"presentation", R"(
@@ -365,7 +547,7 @@ class PlaylistTest : public QObject {
                 }
             )"}
         };
-        QVERIFY(panels.contains(type));
+        QVERIFY(panels.contains(panelType));
         QQmlComponent component(&engine);
         component.setData(R"(
             import QtQuick
@@ -401,7 +583,7 @@ class PlaylistTest : public QObject {
                     function back() { host.actions++ }
                     function setSearchFilter(filter) { searchKinds = filter.kinds; searchTypeUids = filter.typeUids }
                 }
-        )" + panels.value(type) + "\n}", QUrl("qrc:/panel-input-regression.qml"));
+        )" + panels.value(panelType) + "\n}", QUrl("qrc:/panel-input-regression.qml"));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
         auto host = qobject_cast<QQuickItem *>(component.createWithInitialProperties({
             {"asset", QUrl::fromLocalFile(QStringLiteral(DSQT_TEST_ASSET_DIR) + "/media/earth.gif")},
@@ -754,7 +936,439 @@ class PlaylistTest : public QObject {
         QTest::qWait(30);
     }
 
+
+    void createParticlePlaylistScene(bool ambient = false,qreal initialDelay=0) {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsPlaylistViewer {
+                id: playlist
+                property real initialFormationDelay: 0
+                width: 640; height: 480
+                fadeMs: 0; transitionDuration: 0
+                templateByTypeUid: ({"particle": particleTemplate})
+                Component {
+                    id: particleTemplate
+                    DsParticleTextTemplate {
+                        particleCount: 500
+                        formationDelaySeconds: playlist.initialFormationDelay
+                        formationSeconds: 0.2
+                        dissolveSeconds: 0.4
+                        dissolveLeadSeconds: 0.25
+                    }
+                }
+                fallbackTemplate: Component {
+                    Rectangle {
+                        objectName: "incomingPlainSlide"
+                        property var slide
+                        color: Qt.rgba(0.07, 0.2, 0.34, 1)
+                    }
+                }
+                slides: [
+                    {uid:"first",typeUid:"particle",holdTime:1,record:{particle_text:"RANDOM LETTERS"}},
+                    {uid:"second",typeUid:"plain",holdTime:1},
+                    {uid:"third",typeUid:"particle",holdTime:1,record:{particle_text:"ANOTHER MESSAGE"}}
+                ]
+            }
+        )", QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({{"initialFormationDelay",initialDelay}})));
+        QVERIFY2(view,qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        view->setProperty("ambient",ambient);
+    }
+
+    void createParticleFlowScene() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                id: scene
+                width:640; height:480
+                launcher:null; launcherButtonVisible:false; glassEnabled:false
+                playlistFadeMs:0; playlistTransitionDuration:0
+                particleBackground:bg
+                property int flowCount:500
+                property real formation:0.6
+                property real dissolution:0.3
+                property real flowSpeed:0.12
+                property var flowColors:["white","red"]
+                property color letterColor:"white"
+                property real formationDelay:0
+                playlistTemplateByTypeUid:({particle:textSlide})
+                playlistViewer: Component {
+                    DsPlaylistViewer {
+                        fallbackTemplate: Component {
+                            Rectangle { property var slide; color:Qt.rgba(.08,.15,.23,1); objectName:"plainFlowSlide" }
+                        }
+                    }
+                }
+                backgroundContent: [
+                    DsParticleBackground {
+                        id:bg; anchors.fill:parent; particleCount:scene.flowCount
+                        particleSize:3.4; colors:scene.flowColors; flowSpeed:scene.flowSpeed
+                        suspended:scene.particleBackgroundSuspended
+                    }
+                ]
+                Component {
+                    id:textSlide
+                    DsParticleTextTemplate {
+                        particleCount:scene.flowCount; particleSize:3.4; colors:scene.flowColors
+                        flowSpeed:scene.flowSpeed; textColor:scene.letterColor
+                        formationDelaySeconds:scene.formationDelay
+                        formationSeconds:scene.formation; dissolveSeconds:scene.dissolution
+                        dissolveLeadSeconds:0
+                    }
+                }
+                function showText() {
+                    return openPlaylist({slides:[
+                        {uid:"a",typeUid:"particle",record:{particle_text:"SLOW FLOW"}},
+                        {uid:"b",typeUid:"particle",record:{particle_text:"CALM CURRENTS"}},
+                        {uid:"c",typeUid:"plain"}
+                    ]});
+                }
+            }
+        )",QUrl("qrc:/particle-flow-unification.qml"));
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view,qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software) {
+            window.setTitle("Particle flow verification");
+            window.raise(); window.requestActivate();
+        }
+    }
+
 private slots:
+    void carouselMouseGrabOwnership_data() {
+        QTest::addColumn<bool>("clusterEnabled");
+        QTest::addColumn<QString>("region");
+        for (bool cluster : {false, true})
+            for (const QString &region : {QStringLiteral("cover"), QStringLiteral("text"),
+                    QStringLiteral("padding"), QStringLiteral("side-card"),
+                    QStringLiteral("gap"), QStringLiteral("vertical-text")})
+                QTest::newRow(qPrintable(region + (cluster ? "-cluster" : "-no-cluster")))
+                    << cluster << region;
+    }
+    void carouselMouseGrabOwnership() {
+        QFETCH(bool, clusterEnabled);
+        QFETCH(QString, region);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                id: scene; width:1600; height:900
+                property int mediaRequests:0
+                DsCarouselTemplate {
+                    anchors.fill:parent
+                    slide:({templateData:{items:Array.from({length:5}, (_,i)=>({
+                        uid:String(i), title:'Card '+i,
+                        record:{headline:'Card '+i, carousel_card_body:'Long diagnostic text. '.repeat(100)}
+                    }))}})
+                    onMediaRequested: scene.mediaRequests++
+                }
+                DsClusterManager {
+                    objectName:"diagnosticClusterManager"
+                    anchors.fill:parent
+                    minClusterTouchCount:5
+                }
+            }
+        )", QUrl("qrc:/carousel-mouse-grab-diagnostic.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        window.resize(1600, 900);
+        view->setParentItem(window.contentItem());
+        auto *cluster = visualChild(view.get(), "diagnosticClusterManager"); QVERIFY(cluster);
+        cluster->setEnabled(clusterEnabled);
+        auto *carousel = visualChild(view.get(), "templateCarousel"); QVERIFY(carousel);
+        carousel->setProperty("currentIndex", 2);
+        QTest::qWait(450);
+        auto *card = qvariant_cast<QQuickItem *>(carousel->property("currentItem")); QVERIFY(card);
+        card->setObjectName("diagnosticCurrentCard");
+        QQuickItem *cover = nullptr, *text = nullptr;
+        std::function<void(QQuickItem *)> labelItems = [&](QQuickItem *item) {
+            if (item->inherits("QQuickFlickable") && !text) {
+                text = item; item->setObjectName("diagnosticTextFlickable");
+            }
+            if (item->inherits("QQuickAbstractButton") && !cover) {
+                cover = item; item->setObjectName("diagnosticCoverButton");
+            }
+            for (auto *child : item->childItems()) labelItems(child);
+        };
+        labelItems(card);
+        QVERIFY(cover); QVERIFY(text);
+        QVERIFY(text->property("contentHeight").toReal() > text->height());
+        QPoint start;
+        if (region == "cover") start = centerOf(cover);
+        else if (region == "text" || region == "vertical-text") start = centerOf(text);
+        else if (region == "padding") start = card->mapToScene(QPointF(5, card->height() / 2)).toPoint();
+        else if (region == "gap") start = carousel->mapToScene(QPointF(carousel->width() / 2, 5)).toPoint();
+        else {
+            QQuickItem *side = nullptr;
+            for (auto *child : carousel->childItems())
+                if (child != card && child->property("item").isValid() && child->x() > card->x()) {
+                    side = child; break;
+                }
+            QVERIFY(side);
+            side->setObjectName("diagnosticDisabledSideCard");
+            start = centerOf(side);
+        }
+        const qreal initialOffset = carousel->property("offset").toReal();
+        const qreal initialY = text->property("contentY").toReal();
+        qreal largestOffsetChange = 0;
+        auto trace = [&](const char *step) {
+            QStringList owners;
+            auto *grabber = window.mouseGrabberItem();
+            for (auto *item = grabber; item; item = item->parentItem())
+                owners << QStringLiteral("%1[%2] keep=%3 enabled=%4")
+                    .arg(QString::fromLatin1(item->metaObject()->className()), item->objectName())
+                    .arg(item->keepMouseGrab()).arg(item->isEnabled());
+            const qreal offset = carousel->property("offset").toReal();
+            largestOffsetChange = std::max(largestOffsetChange, std::abs(offset - initialOffset));
+            qInfo().noquote() << step << "at" << start << "owner:" << owners.join(" <- ")
+                << "offset=" << offset << "textY=" << text->property("contentY")
+                << "carouselDragging=" << carousel->property("dragging");
+        };
+        trace("before");
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
+        trace("press");
+        const QPoint delta = region == "vertical-text" ? QPoint(0, -160) : QPoint(-160, 0);
+        for (int step = 1; step <= 8; ++step) {
+            QTest::mouseMove(&window, start + delta * step / 8, 20);
+            trace(qPrintable(QStringLiteral("move-%1").arg(step)));
+        }
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, start + delta);
+        trace("release");
+        qInfo() << "RESULT" << region << "cluster=" << clusterEnabled
+            << "maxOffsetChange=" << largestOffsetChange
+            << "textDelta=" << text->property("contentY").toReal() - initialY
+            << "mediaRequests=" << view->property("mediaRequests");
+        QCOMPARE(view->property("mediaRequests").toInt(), 0);
+        if (region == "vertical-text") {
+            QVERIFY(text->property("contentY").toReal() > initialY + 10);
+            QVERIFY(largestOffsetChange < .01);
+        } else if (region == "cover" || region == "text" || region == "padding") {
+            QVERIFY2(largestOffsetChange > .01, "Horizontal card drag did not move PathView; inspect grab trace");
+        }
+    }
+    void carouselControllerDoesNotCoverNavigation() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                id: scene; width:4800; height:1620
+                property Item glassBackdrop:null
+                property int accidental:0
+                QtObject { id: fixturePlaylist; property int count:3; property int index:0; property bool paused:true
+                    function next(){scene.accidental++} function prev(){scene.accidental++} }
+                DsCarouselTemplate { anchors.fill:parent; stage:scene
+                    slide:({templateData:{items:[{uid:'a',record:{headline:'One'}},
+                        {uid:'b',record:{headline:'Two'}},{uid:'c',record:{headline:'Three'}}]}}) }
+                PresentationController { objectName:"playlistChrome"; z:2; shown:true; playlist:fixturePlaylist }
+            }
+        )",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create())); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        window.resize(1600,540);view->setParentItem(window.contentItem());
+        view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1./3);
+        auto *next=visualChild(view.get(),"carouselNext");QVERIFY(next);
+        auto *carousel=visualChild(view.get(),"templateCarousel");QVERIFY(carousel);
+        QTest::qWait(100);
+        auto *chrome=visualChild(view.get(),"playlistChrome");QVERIFY(chrome);
+        const auto chromeRect=chrome->mapRectToScene(QRectF(0,-chrome->property("barHeight").toReal()/2,
+            chrome->property("barWidth").toReal(),chrome->property("barHeight").toReal()));
+        QVERIFY(!next->mapRectToScene(next->boundingRect()).intersects(chromeRect));
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),1);
+        QCOMPARE(view->property("accidental").toInt(),0);
+    }
+    void carouselCardNavigation() {
+        createView("DsCarouselTemplate",R"(({slide:{templateData:{items:[
+            {uid:'a',record:{headline:'One'}},{uid:'b',record:{headline:'Two'}},{uid:'c',record:{headline:'Three'}}]}}}))");
+        QVERIFY(view);
+        auto *carousel=visualChild(view.get(),"templateCarousel"); QVERIFY(carousel);
+        auto *next=visualChild(view.get(),"carouselNext"); QVERIFY(next);
+        QTest::qWait(100);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),1);
+        auto *previous=visualChild(view.get(),"carouselPrevious"); QVERIFY(previous);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(previous));
+        QTRY_COMPARE(carousel->property("currentIndex").toInt(),0);
+    }
+    void templateMediaStageGroups() {
+        createView("DsWaffleStage", "({launcher:null,launcherButtonVisible:false,glassEnabled:false,viewerExitAnimation:0})");
+        QVERIFY(view);
+        evaluate("view.openTemplateMedia({title:'Photo',media:{type:'image',filepath:imageUrl}},{collectionUid:'group',viewerWidth:180,viewerHeight:120,x:20,y:20})");
+        QCOMPARE(evaluate("view._templateMediaGroups.group.length").toInt(),1);
+        QVERIFY(evaluate("view._templateMediaGroups.group[0].model.media.filepath===imageUrl").toBool());
+        QTRY_VERIFY(evaluate("view._templateMediaGroups.group[0].viewerWidth<=180 && view._templateMediaGroups.group[0].viewerHeight<=120").toBool());
+        QPointer<QObject> opened=evaluate("view._templateMediaGroups.group[0]").toQObject();
+        QVERIFY(opened);
+        evaluate("view.openTemplateMedia(null,{closeGroup:'group'})");
+        QVERIFY(evaluate("view._templateMediaGroups.group===undefined").toBool());
+        QTRY_VERIFY(opened.isNull());
+    }
+    void particleMediaVideoAndMenuPerformance();
+    void collectionsExpandAndOpenIndividualAssets_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("16x9") << QSize(1600,900);
+        QTest::newRow("80x27") << QSize(1600,540);
+    }
+    void collectionsExpandAndOpenIndividualAssets() {
+        QFETCH(QSize,size);
+        createCollectionsScene(); QVERIFY(view);
+        window.resize(size); view->setSize(size);
+        auto *list=visualChild(view.get(),"collectionsList"); QVERIFY(list);
+        QTRY_VERIFY(visualChild(view.get(),"collection:collection-1"));
+        const double scale=std::min(size.width()/3840.0,size.height()/2160.0);
+        auto *heading=visualChild(view.get(),"templateHeadline"); QVERIFY(heading);
+        QCOMPARE(heading->property("font").value<QFont>().pixelSize(),qRound(140*scale));
+        QCOMPARE(heading->property("font").value<QFont>().weight(),QFont::Thin);
+        QVERIFY(std::abs(heading->mapToScene(QPointF()).x()-124*scale)<0.01);
+        auto *first=visualChild(view.get(),"collection:collection-0"); QVERIFY(first);
+        auto *second=visualChild(view.get(),"collection:collection-1"); QVERIFY(second);
+        QTRY_VERIFY(std::abs(second->x()-(627+167)*scale)<0.01);
+        const auto secondX=second->x();
+        auto *stack=visualChild(view.get(),"collectionStack:collection-0"); QVERIFY(stack);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(stack));
+        QTRY_COMPARE(evaluate("view.collections.openedCollection").toString(),QString("collection-0"));
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(first->property("expansion").toReal(),1.0);
+        QTRY_VERIFY2(std::abs(second->x()-secondX-1830*scale)<0.01,
+            qPrintable(QString("second x=%1, start=%2, scale=%3").arg(second->x()).arg(secondX).arg(scale)));
+        auto *panel=visualChild(view.get(),"collectionTitle:collection-0"); QVERIFY(panel);
+        QTRY_VERIFY(std::abs(panel->y()-955*scale)<0.01);
+        auto *glow=visualChild(view.get(),"collectionGlow:collection-0"); QVERIFY(glow);
+        QTRY_COMPARE(glow->property("status").toInt(),1);
+        QVERIFY(std::abs(glow->width()-2555*scale)<0.01);
+        for(int i=0;i<4;++i) {
+            auto *asset=visualChild(view.get(),"collectionAsset:collection-0:asset-"+QString::number(i));
+            QVERIFY(asset);
+            QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(asset));
+            QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),i+1);
+        }
+        auto *next=visualChild(view.get(),"collectionTitle:collection-1"); QVERIFY(next);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(next));
+        QTRY_COMPARE(evaluate("view.collections.openedCollection").toString(),QString("collection-1"));
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(second->property("expansion").toReal(),1.0);
+        auto *asset=visualChild(view.get(),"collectionAsset:collection-1:asset-0"); QVERIFY(asset);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(asset));
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),1);
+        auto *close=visualChild(view.get(),"collectionClose:collection-1"); QVERIFY(close);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(close));
+        QTRY_VERIFY(evaluate("view.collections.openedCollection==='' ").toBool());
+        QTRY_COMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+        QTRY_COMPARE(second->property("expansion").toReal(),0.0);
+    }
+    void collectionsScrollHorizontally_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::newRow("mouse") << false;
+        QTest::newRow("touch") << true;
+    }
+    void collectionsScrollHorizontally() {
+        QFETCH(bool,touch);
+        createCollectionsScene(12); QVERIFY(view);
+        auto *list=visualChild(view.get(),"collectionsList"); QVERIFY(list);
+        const double before=list->property("contentX").toReal();
+        dragAt(QPoint(1300,450),QPoint(-600,0),touch);
+        QTRY_VERIFY(list->property("contentX").toReal()>before+100);
+        QVERIFY(evaluate("view.collections.openedCollection==='' ").toBool());
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(),0);
+    }
+    void collectionsVisualStates_data() { collectionsExpandAndOpenIndividualAssets_data(); }
+    void collectionsVisualStates() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_COLLECTIONS_SNAPSHOT_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_COLLECTIONS_SNAPSHOT_DIR; disabled in CI");
+        QFETCH(QSize,size);
+        const auto folder=localDiagnosticOutput("DSQT_COLLECTIONS_SNAPSHOT_DIR");
+        if(folder.isEmpty()) QSKIP("Set DSQT_COLLECTIONS_SNAPSHOT_DIR to capture collection states");
+        createCollectionsScene(4); QVERIFY(view);
+        window.resize(size); view->setSize(size);
+        evaluate(R"(
+            for(let i=1;i<collectionItems.length;++i) {collectionItems[i].title='';collectionItems[i].assets=[];}
+            view.collections.slide=Object.assign({},view.collections.slide,{templateData:Object.assign({},view.collections.templateData,{items:collectionItems.slice()})});
+        )");
+        QVERIFY(QDir().mkpath(folder));
+        const auto prefix=folder+"/collections-"+QString::fromLatin1(QTest::currentDataTag());
+        QTest::qWait(500);
+        QVERIFY(window.grabWindow().scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(prefix+"-closed.png"));
+        auto *title=visualChild(view.get(),"collectionTitle:collection-0"); QVERIFY(title);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(title));
+        QTest::qWait(500);
+        QVERIFY(window.grabWindow().scaled(size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).save(prefix+"-opened.png"));
+    }
+    void figmaTemplatesLoad_data() {
+        QTest::addColumn<QString>("type");
+        for (const auto &name : {"DsGalleryGridTemplate","DsCarouselTemplate","DsBaseballCardsTemplate",
+                                "DsCaseStudyTemplate","DsAgendaTemplate","DsCollectionsTemplate",
+                                "DsMessageTemplate","DsLogoMediaTemplate"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+    void figmaTemplatesLoad() {
+        QFETCH(QString,type);
+        createView(type,R"(({slide:{uid:'fixture',record:{headline:'Template heading',sub_headline:'Subheading',
+            text:'Welcome',effect:'solid'},templateData:{headline:'Template heading',items:[],cards:[],mediaItems:[]}}}))");
+        QVERIFY(view);
+        view->setSize({1600,900}); QCoreApplication::processEvents();
+        if (const auto area=visualChild(view.get(),"templateContentArea")) {
+            QVERIFY(area->width()>0); QVERIFY(area->height()>0);
+            QVERIFY(area->y()+area->height()<=view->height()+1);
+        }
+        view->setSize({1600,540}); QCoreApplication::processEvents();
+        QVERIFY(view->width()>0);
+    }
+    void figmaCardFlipAndMediaRequest() {
+        createView("DsBaseballCard",R"(({unit:.4,item:{uid:'card',title:'Person',
+            record:{card_headline:'Person',headline:'Back',card_body:'**Biography**'},media:{type:'image',filepath:imageUrl}}}))");
+        QVERIFY(view);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,QPoint(200,100));
+        QTRY_VERIFY(view->property("flipped").toBool());
+        QTRY_COMPARE(view->property("angle").toReal(),180.);
+        QSignalSpy requested(view.get(),SIGNAL(mediaRequested(QVariant)));
+        QVERIFY(requested.isValid());
+        auto *mediaButton=visualChild(view.get(),"baseballCardMedia"); QVERIFY(mediaButton);
+        QVERIFY(mediaButton->isVisible()); QVERIFY(mediaButton->isEnabled());
+        QTest::qWait(50);
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software) {
+            const auto back=window.grabWindow(); QVERIFY(!back.isNull());
+            const auto background=back.pixelColor(0,0); int covered=0;
+            for(int y=0;y<back.height();++y)for(int x=0;x<back.width();++x)
+                if(back.pixelColor(x,y)!=background)++covered;
+            QVERIFY2(covered>back.width()*back.height()*.75,"The flipped card must retain its complete face, not collapse to an edge");
+        }
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(mediaButton));
+        QTRY_COMPARE(requested.count(),1);
+        view->setProperty("flipped",false);
+        QTRY_COMPARE(view->property("angle").toReal(),0.);
+    }
+    void particleMediaLimitsAndPause() {
+        createView("DsParticleMediaField",R"(({formationSeconds:.08,dissolveSeconds:.08,particleCount:135000,
+            particleSize:.8,flockStrength:1}))"); QVERIFY(view);
+        view->setProperty("particleCount",2000000); QCOMPARE(view->property("particleCount").toInt(),1000000);
+        view->setProperty("particleCount",-20); QCOMPARE(view->property("particleCount").toInt(),1);
+        view->setProperty("flockStrength",20.); QCOMPARE(view->property("flockStrength").toReal(),1.);
+        view->setProperty("flockStrength",-2.); QCOMPARE(view->property("flockStrength").toReal(),0.);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"form"));
+        view->setProperty("running",false); QTest::qWait(150);
+        QCOMPARE(view->property("phase").toInt(),1);
+        view->setProperty("running",true); QTRY_COMPARE(view->property("phase").toInt(),2);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"dissolve"));
+        QTRY_COMPARE(view->property("phase").toInt(),0);
+    }
+    void particleMediaTextureRendering();
     void initTestCase() {
         engine.addUrlInterceptor(&assetUrls);
         // Probe once. CI requires a working PDF plugin; local kits may omit this optional module.
@@ -769,6 +1383,7 @@ private slots:
         if (qEnvironmentVariableIntValue("DSQT_TEST_REQUIRE_PDF") != 0)
             QVERIFY2(pdfAvailable, qPrintable(pdfUnavailableReason));
         window.resize(640, 480);
+        if(!localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty()) window.setColor(Qt::black);
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         engine.globalObject().setProperty("videoUrl", QUrl::fromLocalFile(
@@ -1024,6 +1639,145 @@ private slots:
         QCOMPARE(animation->property("currentFrame").toInt(), frame);
         view->setProperty("paused", false);
         QTRY_VERIFY(animation->property("currentFrame").toInt() != frame);
+    }
+    void layoutRetainsAndAnimatesMediaAcrossSlides() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate("view.openPlaylist({slides:[placedSlide('a',0.1),placedSlide('b',0.6,true),{uid:'plain'}]})");
+        QTRY_VERIFY(visualChild(view.get(), "customMedia:a-tile"));
+        auto *tile = visualChild(view.get(), "customMedia:a-tile");
+        auto *viewer = visualChild(tile, "viewer"); QVERIFY(viewer);
+        QTRY_VERIFY(qvariant_cast<QObject *>(viewer->property("mediaItem")));
+        QPointer<QObject> backend = qvariant_cast<QObject *>(viewer->property("mediaItem"));
+        QPointer<QQuickItem> retained = tile;
+        tile->setScale(1.3); tile->setRotation(15);
+        evaluate("view.activePlaylist.next()");
+        QTRY_COMPARE(tile->objectName(), QString("customMedia:b-tile"));
+        QCOMPARE(visualChild(view.get(), "customMedia:b-tile"), tile);
+        QVERIFY(tile->x() < 384);
+        QTest::qWait(80);
+        QVERIFY(tile->x() > 64 && tile->x() < 384);
+        QTRY_COMPARE(tile->x(), 384.0);
+        QCOMPARE(tile->y(), 96.0);
+        QCOMPARE(tile->width(), 160.0);
+        QCOMPARE(tile->height(), 144.0);
+        QCOMPARE(tile->scale(), 1.0);
+        QCOMPARE(tile->rotation(), 0.0);
+        QCOMPARE(qvariant_cast<QObject *>(viewer->property("mediaItem")), backend.data());
+        QVERIFY(backend);
+        QVERIFY(visualChild(view.get(), "customMedia:b-extra"));
+        evaluate("view.activePlaylist.prev(); view.activePlaylist.next(); view.activePlaylist.prev()");
+        QTRY_COMPARE(tile->objectName(), QString("customMedia:a-tile"));
+        QTRY_COMPARE(tile->x(), 64.0);
+        QTRY_VERIFY(!evaluate("view.activePlaylist._transitioning").toBool());
+        QTRY_VERIFY(!visualChild(view.get(), "customMedia:b-extra"));
+        evaluate("view.activePlaylist.goTo(2)");
+        QTRY_VERIFY(retained.isNull());
+    }
+    void layoutReconcilesFloatingViewers_data() {
+        QTest::addColumn<bool>("fullscreen");
+        QTest::newRow("floating") << false;
+        QTest::newRow("fullscreen") << true;
+    }
+    void layoutReconcilesFloatingViewers() {
+        QFETCH(bool, fullscreen);
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            view.openPlaylist({slides:[{uid:'plain'},placedSlide('a',0.6),placedSlide('b',0.2)]});
+            var kept = view.completeViewer({stage:view,x:10,y:20,viewerWidth:200,viewerHeight:160,
+                model:{title:'Retained',media:{type:'image',filepath:imageUrl}}});
+            var removed = view.completeViewer({stage:view,x:20,y:30,viewerWidth:200,viewerHeight:160,
+                model:{title:'Removed',media:{type:'image',filepath:imageUrl+'?removed'}}});
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QPointer<QObject> removed = evaluate("removed").toQObject(); QVERIFY(removed);
+        if (fullscreen) {
+            evaluate("view.setFullscreen(kept,true)");
+            QTRY_VERIFY(evaluate("view._fullscreenViewer===kept").toBool());
+        }
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(removed.isNull());
+        QVERIFY(kept);
+        QTRY_COMPARE(kept->property("x").toReal(), 384.0);
+        QTRY_COMPARE(kept->property("viewerWidth").toReal(), 160.0);
+        QCOMPARE(kept->property("y").toReal(), 96.0);
+        QCOMPARE(kept->property("viewerHeight").toReal(), 144.0);
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 1);
+        QVERIFY(!visualChild(view.get(), "customMedia:a-tile"));
+        QVERIFY(evaluate("view._fullscreenViewer===null && !view._scrimShown").toBool());
+        evaluate("view.activePlaylist.next(); view.activePlaylist.prev(); view.activePlaylist.next()");
+        QTRY_COMPARE(kept->property("x").toReal(), 128.0);
+        QCOMPARE(evaluate("view.mediaViewers[0]===kept").toBool(), true);
+        evaluate("view.activePlaylist.goTo(0)");
+        QTRY_VERIFY(kept.isNull());
+    }
+    void layoutMissingFramesCloseViewersAndFinishNavigation() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var a = placedSlide('a',0.1), b = placedSlide('b',0.6);
+            a.layout.frameUid = 'missing'; b.layout.frameUid = 'missing';
+            view.openPlaylist({slides:[a,b]});
+            var removed = view.completeViewer({stage:view,model:{media:{type:'image',filepath:imageUrl}}});
+        )");
+        QPointer<QObject> removed = evaluate("removed").toQObject(); QVERIFY(removed);
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(removed.isNull());
+        QTRY_VERIFY(!evaluate("view.activePlaylist._transitioning").toBool());
+        QVERIFY(!visualChild(view.get(), "customMedia:b-tile"));
+    }
+    void layoutFloatingPlacementsUseFrameBoundsWithoutDuplicates() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var target = placedSlide('wide',0.6);
+            target.layout.frames[0].width = 16; target.layout.frames[0].height = 9;
+            target.layout.frames[0].items.push(Object.assign({},target.layout.frames[0].items[0],{uid:'duplicate',x:0.1}));
+            view.openPlaylist({slides:[{uid:'plain'},target]});
+            var kept = view.completeViewer({stage:view,model:{media:{type:'image',filepath:imageUrl}}});
+            view.activePlaylist.next();
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QTRY_COMPARE(kept->property("x").toReal(), 384.0);
+        QTRY_COMPARE(kept->property("y").toReal(), 132.0);
+        QTRY_COMPARE(kept->property("viewerHeight").toReal(), 108.0);
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 1);
+        QVERIFY(!visualChild(view.get(), "customMedia:wide-tile"));
+        QVERIFY(visualChild(view.get(), "customMedia:duplicate"));
+    }
+    void ambientLayoutNavigationKeepsForegroundViewers() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            view.openPlaylist({slides:[{uid:'foreground'}]});
+            var kept = view.completeViewer({stage:view,x:10,y:20,model:{media:{type:'image',filepath:imageUrl}}});
+            view.showAmbient({ambient:true,slides:[placedSlide('ambient-a',0.1),placedSlide('ambient-b',0.6)]});
+        )");
+        QPointer<QObject> kept = evaluate("kept").toQObject(); QVERIFY(kept);
+        QTest::qWait(50);
+        evaluate("view._ambientPlaylist.next()");
+        QTest::qWait(350);
+        QVERIFY(kept);
+        QCOMPARE(kept->property("x").toReal(), 10.0);
+        QCOMPARE(kept->property("y").toReal(), 20.0);
+    }
+    void layoutKeepsVideoBackendWhileMoving() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate(R"(
+            var a=placedSlide('a',0.1), b=placedSlide('b',0.6);
+            a.layout.frames[0].items[0].media=videoSlide('a',true).media;
+            b.layout.frames[0].items[0].media=videoSlide('b',true).media;
+            view.openPlaylist({slides:[a,b]});
+        )");
+        QTRY_VERIFY_WITH_TIMEOUT(video("viewer"),10000);
+        QPointer<QObject> backend=video("viewer");
+        QTRY_COMPARE_WITH_TIMEOUT(state(backend),int(QMediaPlayer::PlayingState),10000);
+        QTRY_VERIFY(backend->property("position").toInt()>100);
+        const int position=backend->property("position").toInt();
+        evaluate("view.activePlaylist.next()");
+        QTRY_VERIFY(visualChild(view.get(),"customMedia:b-tile"));
+        auto *tile=visualChild(view.get(),"customMedia:b-tile");
+        QTRY_COMPARE(tile->x(),384.0);
+        QVERIFY(backend);
+        QCOMPARE(video("viewer"),backend.data());
+        QVERIFY(backend->property("position").toInt()>=position);
+        QCOMPARE(state(backend),int(QMediaPlayer::PlayingState));
     }
     void layoutPausesBackgroundAndMedia() {
         createView("DsCustomLayoutTemplate", "({slide:layoutSlide()})"); QVERIFY(view);
@@ -1383,7 +2137,7 @@ private slots:
         }
         for(const QString &name:{"close.svg","close_pressed.svg","quickMenuSelectionArrowwt.svg"})
             QVERIFY(QFile::exists(":/qt/qml/Dsqt/Core/res/quick_menu/"+name));
-        const auto snapshot=qEnvironmentVariable("DSQT_MENU_INTEGRATION_SNAPSHOT");
+        const auto snapshot=localDiagnosticOutput("DSQT_MENU_INTEGRATION_SNAPSHOT");
         if(!snapshot.isEmpty()) {
             QTest::qWait(650);
             QVERIFY(window.grabWindow().save(snapshot));
@@ -1572,7 +2326,7 @@ private slots:
             }
         }
         engine.globalObject().setProperty("menuLabelText",QJSValue());
-        const QString snapshot=qEnvironmentVariable("DSQT_MENU_LABEL_SNAPSHOT");
+        const QString snapshot=localDiagnosticOutput("DSQT_MENU_LABEL_SNAPSHOT");
         if (!snapshot.isEmpty()) {
             QTest::qWait(100);
             QVERIFY(window.grabWindow().save(snapshot));
@@ -1929,6 +2683,57 @@ private slots:
         QVERIFY(pdf->z() > image->z());
         QCOMPARE(underneath.count(), 0);
     }
+    void stageAllowsUnderlyingHorizontalDrag_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::newRow("mouse") << false;
+        QTest::newRow("touch") << true;
+    }
+    void stageAllowsUnderlyingHorizontalDrag() {
+        QFETCH(bool, touch);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                width: 640; height: 480
+                Flickable {
+                    objectName: "underlyingFlickable"
+                    x: 40; y: 60; width: 560; height: 240
+                    contentWidth: 1600; contentHeight: height
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    Rectangle { width: 1600; height: 240; color: "teal" }
+                }
+                // Match the app: the fullscreen stage is a later sibling of the content.
+                DsWaffleStage {
+                    anchors.fill: parent
+                    launcher: null; launcherButtonVisible: false; glassEnabled: false
+                }
+            }
+        )", QUrl("qrc:/stage-underlying-flickable.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        QTest::qWait(50);
+        auto flickable = visualChild(view.get(), "underlyingFlickable"); QVERIFY(flickable);
+        dragAt(QPoint(450, 180), QPoint(-240, 0), touch);
+        QVERIFY2(flickable->property("contentX").toReal() > 50,
+                 "The overlay stage prevented its sibling Flickable from receiving the drag");
+        QCOMPARE(flickable->property("contentY").toReal(), 0.0);
+    }
+    void stageDoubleClickStillOpensLauncher() {
+        createWaffleMenuScene(); QVERIFY(view);
+        QVERIFY(!evaluate("view.stage.activeLauncher.shown").toBool());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+        QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+        QTRY_VERIFY(evaluate("view.stage.activeLauncher.shown").toBool());
+        QCOMPARE(evaluate("view.stage.activeLauncher.x").toInt(), 350);
+        QCOMPARE(evaluate("view.stage.activeLauncher.y").toInt(), 300);
+    }
+
     void stageSelectsCustomViewerByStackingOrder_data() {
         QTest::addColumn<bool>("touch");
         QTest::newRow("mouse") << false;
@@ -2176,6 +2981,8 @@ private slots:
         QTest::addColumn<QString>("type");
         QTest::addColumn<QPoint>("position");
         QTest::newRow("launcher-header") << QString("launcher") << QPoint(120,35);
+        QTest::newRow("launcher-custom-header") << QString("launcher-custom") << QPoint(120,35);
+        QTest::newRow("launcher-custom-row") << QString("launcher-custom") << QPoint(280,220);
         QTest::newRow("launcher-row") << QString("launcher") << QPoint(280,220);
         QTest::newRow("launcher-close") << QString("launcher") << QPoint(300,430);
         QTest::newRow("presentation-bar") << QString("presentation") << QPoint(300,220);
@@ -2210,6 +3017,7 @@ private slots:
         QTest::addColumn<bool>("touch");
         const QList<QPair<QString,QPoint>> targets = {
             {"launcher",{120,35}}, {"launcher",{280,220}}, {"launcher",{300,430}},
+            {"launcher-custom",{120,35}}, {"launcher-custom",{280,220}}, {"launcher-custom",{300,430}},
             {"presentation",{300,220}}, {"presentation",{150,220}},
             {"fullscreen",{320,190}}, {"fullscreen",{100,220}},
             {"keyboard",{180,120}}, {"keyboard",{474,122}},
@@ -2234,6 +3042,7 @@ private slots:
         QTest::addColumn<QString>("type");
         QTest::addColumn<QPoint>("position");
         QTest::newRow("launcher") << QString("launcher") << QPoint(250,110);
+        QTest::newRow("launcher-custom") << QString("launcher-custom") << QPoint(250,110);
         QTest::newRow("presentation") << QString("presentation") << QPoint(300,220);
         QTest::newRow("fullscreen") << QString("fullscreen") << QPoint(320,190);
         QTest::newRow("keyboard") << QString("keyboard") << QPoint(260,120);
@@ -2308,10 +3117,164 @@ private slots:
         QVERIFY(panel->x() > initial.x()+20);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
-    void launcherStillOpensRowsAndScrolls_data() { stageSelectsCustomViewerByStackingOrder_data(); }
-    void launcherStillOpensRowsAndScrolls() {
-        QFETCH(bool, touch);
+
+    void launcherConfigurationFromToml() {
+        QTemporaryFile settingsFile(QCoreApplication::applicationDirPath() + "/launcher-XXXXXX.toml");
+        QVERIFY(settingsFile.open());
+        QVERIFY(settingsFile.write(R"(
+[waffles.launcher]
+title = "Configured library"
+width = 510
+height = 820
+fontFamily = "Segoe UI"
+textScale = 1.5
+rowHeight = 70
+contentTabVisible = false
+searchTabVisible = true
+iconDirectory = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/"
+[waffles.launcher.icons]
+search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg"
+)") > 0);
+        settingsFile.close();
+        dsqt::Settings::add("app_settings");
+        auto settings = dsqt::Settings::instance().settingsFile("app_settings");
+        QVERIFY(settings);
+        struct RestoreSettings {
+            dsqt::SettingsFile *settings;
+            QStringList previousFiles;
+            QStringList previousPaths;
+            ~RestoreSettings() {
+                settings->setExtraFiles(previousFiles);
+                dsqt::Settings::instance().setSearchPaths(previousPaths);
+                settings->reload();
+            }
+        } restore{settings, settings->extraFiles(), dsqt::Settings::instance().searchPaths()};
+        dsqt::Settings::instance().setSearchPaths({QCoreApplication::applicationDirPath()});
+        settings->setExtraFiles({settingsFile.fileName()});
+        settings->reload();
+        QCOMPARE(settings->getString("waffles.launcher.title").toString(), "Configured library");
+
+        createView("DsContentLauncher", "({stage:null,glassEnabled:false})"); QVERIFY(view);
+        QCOMPARE(view->property("title").toString(), "Configured library");
+        QCOMPARE(view->property("viewerWidth").toReal(), 510);
+        QCOMPARE(view->property("viewerHeight").toReal(), 820);
+        QCOMPARE(view->property("fontFamily").toString(), "Segoe UI");
+        QCOMPARE(view->property("textScale").toReal(), 1.5);
+        QCOMPARE(view->property("rowHeight").toReal(), 70);
+        QVERIFY(!view->property("contentTabVisible").toBool());
+        QVERIFY(view->property("searchTabVisible").toBool());
+        QVERIFY(!itemWithProperty(view.get(), "label", "Content"));
+        QVERIFY(itemWithProperty(view.get(), "label", "Search"));
+        QCOMPARE(evaluate("view.iconSource('search')").toString(),
+                 "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg");
+        QCOMPARE(evaluate("view.iconSource('folder')").toString(),
+                 "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/folder.svg");
+        // Instance values override settings and continue to update the loaded visual.
+        evaluate("view.title='Instance library'; view.textScale=2; view.contentTabVisible=true; view.searchTabVisible=false");
+        QTRY_COMPARE(visualChild(view.get(), "launcherTitle")->property("text").toString(), "Instance library");
+        QTRY_VERIFY(itemWithProperty(view.get(), "label", "Content"));
+        QVERIFY(!itemWithProperty(view.get(), "label", "Search"));
+        QCOMPARE(evaluate("view.fontSize(14)").toInt(), 28);
+        evaluate("view.searchTabVisible=true");
+        QTRY_VERIFY(itemWithProperty(view.get(), "label", "Search"));
+    }
+
+    void launcherBundledAssetsAndTextBounds_data() {
+        QTest::addColumn<double>("textScale");
+        QTest::newRow("default") << 1.0;
+        QTest::newRow("large") << 1.75;
+    }
+    void launcherBundledAssetsAndTextBounds() {
+        QFETCH(double, textScale);
         createPanelScene("launcher"); QVERIFY(view);
+        window.resize(640, 940); view->setHeight(940);
+        auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
+        panel->setProperty("viewerWidth", 453);
+        panel->setProperty("viewerHeight", 840);
+        panel->setProperty("textScale", textScale);
+        engine.globalObject().setProperty("launcher", engine.newQObject(panel));
+        QCOMPARE(panel->property("title").toString(), "Content Launcher");
+        for (const QString &name : {"back", "back_pressed", "close", "content", "content_selected",
+                "folder", "image", "image_selected", "next", "next_selected", "pdf", "pdf_selected",
+                "playlist", "search", "search_selected", "video", "video_selected", "weblink", "weblink_selected"}) {
+            const auto source = evaluate("launcher.iconSource('" + name + "')").toString();
+            QVERIFY(source.startsWith("qrc:/qt/qml/Dsqt/Waffles/"));
+            QVERIFY2(QFile::exists(source.mid(3)), qPrintable(source));
+        }
+        QTest::qWait(100);
+        auto title = visualChild(panel, "launcherTitle"); QVERIFY(title);
+        auto rowTitle = visualChild(panel, "launcherRowTitle"); QVERIFY(rowTitle);
+        auto contentTab = itemWithProperty(panel, "label", "Content"); QVERIFY(contentTab);
+        auto searchTab = itemWithProperty(panel, "label", "Search"); QVERIFY(searchTab);
+        for (auto item : {title, rowTitle, contentTab, searchTab}) {
+            const auto bounds = item->mapRectToItem(panel, item->boundingRect());
+            QVERIFY2(bounds.left() >= 0 && bounds.right() <= panel->width() + 1, qPrintable(item->objectName()));
+            QVERIFY(bounds.top() >= 0 && bounds.bottom() <= panel->height());
+        }
+        QCOMPARE(title->property("font").value<QFont>().pixelSize(), qRound(32 * textScale));
+        QCOMPARE(rowTitle->property("font").value<QFont>().pixelSize(), qRound(14 * textScale));
+        const auto snapshots = localDiagnosticOutput("DSQT_LAUNCHER_SNAPSHOT_DIR");
+        if (!snapshots.isEmpty()) {
+            QTest::qWait(500);
+            QVERIFY(window.grabWindow().save(snapshots + "/launcher-" + QTest::currentDataTag() + ".png"));
+        }
+        clickAt(centerOf(searchTab), false);
+        QTRY_COMPARE(panel->property("viewMode").toString(), "search");
+        QTest::qWait(350);
+        auto field = visualChild(panel, "launcherSearchField"); QVERIFY(field);
+        QVERIFY(field->height() >= field->property("font").value<QFont>().pixelSize());
+        const auto fieldBounds = field->mapRectToItem(panel, field->boundingRect());
+        QVERIFY(fieldBounds.left() >= 0 && fieldBounds.right() <= panel->width());
+        if (!snapshots.isEmpty())
+            QVERIFY(window.grabWindow().save(snapshots + "/launcher-search-" + QTest::currentDataTag() + ".png"));
+        engine.globalObject().setProperty("launcher", QJSValue());
+    }
+
+    void launcherReplacementRowsKeepNavigation_data() { launcherStillOpensRowsAndScrolls_data(); }
+    void launcherReplacementRowsKeepNavigation() {
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
+        auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
+        window.resize(640, 900); view->setHeight(900);
+        panel->setProperty("viewerHeight", 762);
+        auto host = visualChild(view.get(), "panelHost"); QVERIFY(host);
+        auto adapter = host->findChild<QObject *>("launcherAdapter"); QVERIFY(adapter);
+        engine.globalObject().setProperty("adapter", engine.newQObject(adapter));
+        engine.globalObject().setProperty("launcher", engine.newQObject(panel));
+        evaluate("adapter.displayedItems=[{title:'Folder',kind:'folder',hasChildren:true,thumbnail:''}]");
+        QTest::qWait(50);
+        auto row = itemWithProperty(panel, "text", "Folder"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QCOMPARE(host->property("actions").toInt(), 1);
+        // Current playlist uses the same row contract.
+        evaluate("adapter.currentPlaylist={title:'Current',kind:'playlist',hasChildren:true,thumbnail:''}");
+        QTest::qWait(50);
+        row = itemWithProperty(panel, "text", "Current"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QCOMPARE(host->property("actions").toInt(), 2);
+        // Search-folder activation switches to content and calls the same adapter.
+        evaluate("launcher.viewMode='search'");
+        QTest::qWait(350);
+        row = itemWithProperty(panel, "text", "Folder"); QVERIFY(row);
+        clickAt(centerOf(row), touch);
+        QTRY_COMPARE(panel->property("viewMode").toString(), "content");
+        QCOMPARE(host->property("actions").toInt(), 3);
+        QCOMPARE(view->property("underneath").toInt(), 0);
+        engine.globalObject().setProperty("adapter", QJSValue());
+        engine.globalObject().setProperty("launcher", QJSValue());
+    }
+
+    void launcherStillOpensRowsAndScrolls_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::addColumn<bool>("custom");
+        for (bool touch : {false, true})
+            for (bool custom : {false, true})
+                QTest::newRow(qPrintable(QString("%1-%2").arg(touch ? "touch" : "mouse")
+                    .arg(custom ? "custom" : "default"))) << touch << custom;
+    }
+    void launcherStillOpensRowsAndScrolls() {
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         auto host = visualChild(view.get(), "panelHost"); QVERIFY(host);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         clickAt(QPoint(280,220), touch);
@@ -2326,10 +3289,10 @@ private slots:
         QCOMPARE(host->property("actions").toInt(), 1);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
-    void launcherSearchStillWorks_data() { stageSelectsCustomViewerByStackingOrder_data(); }
+    void launcherSearchStillWorks_data() { launcherStillOpensRowsAndScrolls_data(); }
     void launcherSearchStillWorks() {
-        QFETCH(bool, touch);
-        createPanelScene("launcher"); QVERIFY(view);
+        QFETCH(bool, touch); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         window.resize(640,900); view->setHeight(900);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         panel->setProperty("viewerHeight", 762);
@@ -2378,15 +3341,18 @@ private slots:
         QTest::addColumn<bool>("touch");
         QTest::addColumn<bool>("search");
         QTest::addColumn<int>("part");
+        QTest::addColumn<bool>("custom");
         for (bool touch : {false, true})
             for (bool search : {false, true})
                 for (int part : {-1, 0, 1})
-                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(touch ? "touch" : "mouse")
-                        .arg(search ? "search" : "content").arg(part))) << touch << search << part;
+                    for (bool custom : {false, true})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3-%4").arg(touch ? "touch" : "mouse")
+                        .arg(search ? "search" : "content").arg(part).arg(custom ? "custom" : "default")))
+                        << touch << search << part << custom;
     }
     void launcherCloseButtonWorks() {
-        QFETCH(bool, touch); QFETCH(bool, search); QFETCH(int, part);
-        createPanelScene("launcher"); QVERIFY(view);
+        QFETCH(bool, touch); QFETCH(bool, search); QFETCH(int, part); QFETCH(bool, custom);
+        createPanelScene("launcher", false, custom); QVERIFY(view);
         auto panel = visualChild(view.get(), "panel"); QVERIFY(panel);
         if (search) {
             auto tab = itemWithProperty(panel, "label", "Search"); QVERIFY(tab);
@@ -2416,12 +3382,18 @@ private slots:
         auto handle = visualChild(toolbar, "whiteboardDragHandle"); QVERIFY(handle);
         QTRY_VERIFY(qAbs(toolbar->x() + toolbar->width() + 32 - board->width()) < 1);
         QTRY_VERIFY(qAbs(toolbar->y() + toolbar->height()/2 - board->height()/2) < 1);
+        auto handleBackground = qvariant_cast<QObject *>(handle->property("background"));
+        QVERIFY(handleBackground);
+        const QColor restingFill = handleBackground->property("color").value<QColor>();
         const auto initial = toolbar->position();
         dragAt(centerOf(handle), QPoint(-50,-20), touch);
         QVERIFY(qAbs(toolbar->x() - (initial.x() - 200)) < 5);
         QVERIFY(qAbs(toolbar->y() - (initial.y() - 80)) < 5);
         QVERIFY(!board->property("hasDrawing").toBool());
         QVERIFY(!board->property("drawing").toBool());
+        QTRY_VERIFY(!handle->property("down").toBool());
+        if (!touch) QTest::mouseMove(&window, centerOf(handle), 20);
+        QCOMPARE(handleBackground->property("color").value<QColor>(), restingFill);
         const auto moved = toolbar->position();
         board->setProperty("shown", false);
         board->setProperty("shown", true);
@@ -2750,6 +3722,2378 @@ private slots:
         QVERIFY(!evaluate("idleViewer.controlsHidden").toBool());
     }
 
+
+    void shaderParticlePauseVisibilityAndResize() {
+        createView("DsShaderParticleField", "({particleCount:500})"); QVERIFY(view);
+        auto *field = qobject_cast<DsShaderParticleField *>(view.get()); QVERIFY(field);
+        QTRY_VERIFY(field->elapsedSeconds() > .03);
+        field->setRunning(false);
+        const qreal paused = field->elapsedSeconds();
+        QTest::qWait(120); QCOMPARE(field->elapsedSeconds(), paused);
+        field->setSize({1200, 300}); field->setRunning(true);
+        QTRY_VERIFY(field->elapsedSeconds() > paused + .03);
+        field->setVisible(false);
+        const qreal hidden = field->elapsedSeconds();
+        QTest::qWait(120); QCOMPARE(field->elapsedSeconds(), hidden);
+        field->setVisible(true); QTRY_VERIFY(field->elapsedSeconds() > hidden + .03);
+        window.hide();
+        const qreal hiddenWindow = field->elapsedSeconds();
+        QTest::qWait(120); QCOMPARE(field->elapsedSeconds(), hiddenWindow);
+        window.show(); QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY(field->elapsedSeconds() > hiddenWindow + .03);
+        field->setSize({0, 0});
+        const qreal zeroSize = field->elapsedSeconds();
+        QTest::qWait(120); QCOMPARE(field->elapsedSeconds(), zeroSize);
+        field->setSize({300, 1200}); QTRY_VERIFY(field->elapsedSeconds() > zeroSize + .03);
+    }
+    void shaderParticleSettingsAndBackgroundWiring() {
+        createView("DsShaderParticleField", "({running:false})"); QVERIFY(view);
+        auto *field = qobject_cast<DsShaderParticleField *>(view.get()); QVERIFY(field);
+        field->setColors({"invalid", "transparent"}); QCOMPARE(field->colors(), QStringList{"#ffffff"});
+        field->setColors({"#ff0000", "invalid", "#0000ff"});
+        QCOMPARE(field->colors(), (QStringList{"#ff0000", "#0000ff"}));
+        field->setParticleCount(-1); QCOMPARE(field->particleCount(), 100);
+        field->setParticleCount(1000000); QCOMPARE(field->particleCount(), 1000000);
+        field->setParticleCount(1500000); QCOMPARE(field->particleCount(), 1000000);
+        QCOMPARE(field->flowSpeed(), .12);
+        field->setFlowSpeed(.25); QCOMPARE(field->flowSpeed(), .25);
+        field->setFlowSpeed(-1); QCOMPARE(field->flowSpeed(), 0.);
+        field->setFlowSpeed(10); QCOMPARE(field->flowSpeed(), 4.);
+        field->setFlowSpeed(std::numeric_limits<qreal>::quiet_NaN()); QCOMPARE(field->flowSpeed(), 4.);
+        field->setColorTransitionSeconds(-5); QCOMPARE(field->colorTransitionSeconds(), .05);
+        field->setColorTransitionSeconds(5000); QCOMPARE(field->colorTransitionSeconds(), 3600.);
+        field->setColorTransitionSeconds(std::numeric_limits<qreal>::quiet_NaN());
+        QCOMPARE(field->colorTransitionSeconds(), 3600.);
+        field->setDepthStrength(-1); QCOMPARE(field->depthStrength(), 0.);
+        field->setDepthStrength(10); QCOMPARE(field->depthStrength(), 2.);
+        field->setSwarmScale(-1); QCOMPARE(field->swarmScale(), .25);
+        field->setSwarmScale(10); QCOMPARE(field->swarmScale(), 2.5);
+        field->setDepthStrength(std::numeric_limits<qreal>::quiet_NaN());
+        QCOMPARE(field->depthStrength(), 2.);
+        createView("DsParticleBackground",
+            "({animated:false,colors:['#00ff00','#0000ff'],colorTransitionSeconds:2.5,depthStrength:1.6,swarmScale:1.3,flowSpeed:0.25,particleCount:700})");
+        QVERIFY(view);
+        field = qobject_cast<DsShaderParticleField *>(visualChild(view.get(), "shaderParticleField"));
+        QVERIFY(field); QVERIFY(!field->running()); QCOMPARE(field->particleCount(), 700);
+        QVERIFY(!evaluate("view.layer.enabled").toBool());
+        QVERIFY(evaluate("view.layer.smooth").toBool());
+        QCOMPARE(field->colorTransitionSeconds(), 2.5);
+        QCOMPARE(field->flowSpeed(), .25);
+        QCOMPARE(field->depthStrength(), 1.6);
+        QCOMPARE(field->swarmScale(), 1.3);
+        QCOMPARE(field->colors(), (QStringList{"#00ff00", "#0000ff"}));
+        view->setProperty("animated", true); QTRY_VERIFY(field->elapsedSeconds() > .03);
+        QVERIFY(evaluate("view.layer.enabled").toBool());
+        QVERIFY(evaluate("view.layer.smooth").toBool());
+    }
+
+    void shaderTextMatchesNormalFont_data() {
+        QTest::addColumn<QString>("message");
+        QTest::newRow("diagonal-joins") << QStringLiteral("AV");
+        QTest::newRow("crossing-strokes") << QStringLiteral("MW");
+        QTest::newRow("genuine-counters") << QStringLiteral("B8O");
+        QTest::newRow("combining-mark") << QString::fromUtf8("e\u0301");
+        QTest::newRow("ligature") << QStringLiteral("ffi");
+        QTest::newRow("explicit-lf") << QStringLiteral("AV\nMW");
+        QTest::newRow("explicit-crlf") << QStringLiteral("AV\r\nMW");
+        QTest::newRow("explicit-cr") << QStringLiteral("AV\rMW");
+        QTest::newRow("blank-line") << QStringLiteral("AV\n\nMW");
+    }
+    void shaderTextMatchesNormalFont() {
+        QFETCH(QString,message);
+        static const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);
+        const auto families=QFontDatabase::applicationFontFamilies(fontId);QVERIFY(!families.isEmpty());
+        QFont font(families.first());font.setPixelSize(180);font.setWeight(QFont::Bold);
+        font.setHintingPreference(QFont::PreferNoHinting);
+        window.setColor(Qt::black);
+        createView("DsShaderParticleField","({particleCount:100,brightness:0,formationSeconds:0.05})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->setFont(font);field->setText(message);field->form();
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,500);
+        field->setRunning(false);QTest::qWait(50);
+        const auto actual=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!actual.isNull());
+        QImage reference(actual.size(),QImage::Format_RGB32);reference.fill(Qt::black);
+        QString layoutText=message;
+        layoutText.replace(QStringLiteral("\r\n"),QStringLiteral("\n"));
+        layoutText.replace(QChar('\r'),QChar('\n'));
+        layoutText.replace(QChar('\n'),QChar::LineSeparator);
+        if(message.contains(QChar('\n')) || message.contains(QChar('\r'))) {
+            int low=4,high=font.pixelSize();
+            while(low<high) {
+                const int mid=(low+high+1)/2;QFont candidate=font;candidate.setPixelSize(mid);
+                QTextLayout probe(layoutText,candidate);QTextOption wrap;
+                wrap.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);probe.setTextOption(wrap);
+                probe.beginLayout();qreal h=0;
+                while(true){auto line=probe.createLine();if(!line.isValid())break;
+                    line.setLineWidth(field->width()*.86);h+=line.height();}
+                probe.endLayout();if(h<=field->height()*.72)low=mid;else high=mid-1;
+            }
+            font.setPixelSize(low);
+        }
+        QTextLayout layout(layoutText,font);
+        QTextOption option;option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        option.setAlignment(Qt::AlignHCenter);layout.setTextOption(option);
+        const qreal maxWidth=field->width()*.86;
+        layout.beginLayout();qreal height=0;
+        while(true) {
+            auto line=layout.createLine();if(!line.isValid())break;
+            line.setLineWidth(maxWidth);line.setPosition({0,height});height+=line.height();
+        }
+        layout.endLayout();
+        QVERIFY(height<=field->height()*.72);
+        QPainter painter(&reference);painter.setRenderHint(QPainter::TextAntialiasing);
+        painter.scale(qreal(actual.width())/window.width(),qreal(actual.height())/window.height());
+        painter.setPen(Qt::white);layout.draw(&painter,{(field->width()-maxWidth)/2,(field->height()-height)/2});painter.end();
+        int interior=0,missing=0,extra=0;
+        // Ignore antialiasing/hinting edges. Interior stroke gaps and filled counters remain errors.
+        for(int y=3;y<actual.height()-3;++y)for(int x=3;x<actual.width()-3;++x) {
+            const int expected=qRed(reference.pixel(x,y));
+            bool solid=expected>245,clear=expected<10;
+            if(!solid&&!clear)continue;
+            for(int dy=-3;dy<=3&&(solid||clear);++dy)for(int dx=-3;dx<=3;++dx) {
+                const int neighbour=qRed(reference.pixel(x+dx,y+dy));
+                solid&=neighbour>245;clear&=neighbour<10;
+            }
+            if(solid){++interior;if(qRed(actual.pixel(x,y))<128)++missing;}
+            if(clear&&qRed(actual.pixel(x,y))>128)++extra;
+        }
+        const QString folder=localDiagnosticOutput("DSQT_TEXT_FILL_DIR");
+        if(!folder.isEmpty()) {
+            QVERIFY(QDir().mkpath(folder));const QString tag=QString::fromLatin1(QTest::currentDataTag());
+            QVERIFY(actual.save(folder+"/"+tag+"-actual.png"));QVERIFY(reference.save(folder+"/"+tag+"-reference.png"));
+            QFile metrics(folder+"/"+tag+"-metrics.json");QVERIFY(metrics.open(QIODevice::WriteOnly));
+            metrics.write(QJsonDocument(QJsonObject{{"interiorPixels",interior},{"missingStrokePixels",missing},
+                {"extraFilledPixels",extra},{"backend",int(window.rendererInterface()->graphicsApi())}}).toJson());
+        }
+        qInfo()<<"Font overlap comparison"<<message<<"interior"<<interior<<"missing"<<missing<<"extra"<<extra;
+        QVERIFY(interior>500);
+        QVERIFY2(missing<=std::max(8,interior/200),qPrintable(QString("%1 stroke interior pixels missing (of %2)").arg(missing).arg(interior)));
+        QVERIFY2(extra<=std::max(8,interior/200),qPrintable(QString("%1 unexpected filled pixels, including counter interiors").arg(extra)));
+    }
+
+
+    void shaderTextFormationAndPause() {
+        createView("DsShaderParticleField",
+            "({text:'ABCDEFGHIJKLMNOPQRSTUVWXYZ',particleCount:500,formationSeconds:0.8,dissolveSeconds:0.3})");
+        QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->form();
+        QTest::qWait(250);
+        const auto progress=field->glyphCompletion();QVERIFY(!progress.isEmpty());
+        QVERIFY(progress.size()>1);
+        QVERIFY(std::any_of(progress.begin(),progress.end(),[](const QVariant &v){return v.toReal()>0 && v.toReal()<1;}));
+        bool outOfOrder=false;
+        for(int i=1;i<progress.size();++i)outOfOrder|=progress[i].toReal()>progress[i-1].toReal()+.01;
+        QVERIFY2(outOfOrder,"Glyph timing must be randomized rather than reading order");
+        field->setRunning(false);
+        const auto frozen=field->glyphCompletion();const auto alpha=field->glyphOpacity();
+        QTest::qWait(120);QCOMPARE(field->glyphCompletion(),frozen);QCOMPARE(field->glyphOpacity(),alpha);
+        view->setSize({900,300});QCOMPARE(field->glyphCompletion(),frozen);
+        field->setRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1300);
+        for(const auto &value:field->glyphCompletion())QCOMPARE(value.toReal(),1.0);
+        for(const auto &value:field->glyphOpacity())QCOMPARE(value.toReal(),1.0);
+        QCOMPARE(field->dissolve(),0.3);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,600);
+        for(const auto &value:field->glyphOpacity())QCOMPARE(value.toReal(),0.0);
+    }
+    void shaderTextSolidStartsAtSeventyFivePercent() {
+        window.setColor(Qt::black);
+        createView("DsShaderParticleField","({text:'SMOOTH',particleCount:500,formationSeconds:2})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->form();
+        QElapsedTimer deadline;deadline.start();
+        while(field->glyphCompletion().value(0).toReal()<.60 && deadline.elapsed()<3000)QTest::qWait(10);
+        field->setRunning(false);
+        const auto before=field->glyphCompletion().value(0).toReal();
+        QVERIFY2(before>=.60 && before<.75,"Capture a partially formed letter before its solid fade starts");
+        QVERIFY(field->glyphCompletion().size()>1);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.0);
+        field->setRunning(true);
+        while(field->glyphCompletion().value(0).toReal()<.83 && deadline.elapsed()<4000)QTest::qWait(10);
+        field->setRunning(false);
+        const auto during=field->glyphOpacity().value(0).toReal();
+        QVERIFY(during>0 && during<1);
+
+        field->setRunning(true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1500);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),1.0);
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software) {
+            QTest::qWait(50);const auto image=window.grabWindow();QVERIFY(!image.isNull());
+            int solid=0;
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)
+                if(image.pixelColor(x,y).red()>240)++solid;
+            QVERIFY2(solid>500,"The software fallback must retain visible solid text");
+        }
+        field->dissolve();QTest::qWait(70);
+        const auto releasing=field->glyphCompletion();
+        field->setRunning(false);QTest::qWait(100);QCOMPARE(field->glyphCompletion(),releasing);
+    }
+    void shaderTextSolidFillSettings() {
+        createView("DsShaderParticleField","({text:'A',particleCount:1000,formationSeconds:2,dissolveSeconds:0.25})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QVERIFY(field->solidFillEnabled());QCOMPARE(field->solidFillStart(),.75);QCOMPARE(field->solidFillEnd(),1.);
+        field->setSolidFillStart(0);field->setSolidFillEnd(0);
+        for(const auto &a:field->glyphOpacity())QCOMPARE(a.toReal(),0.); // Flow is never filled.
+        field->form();
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphCompletion().value(0).toReal()>=.4,3500);
+        field->setRunning(false);
+        const qreal progress=field->glyphCompletion().value(0).toReal();QVERIFY(progress<.8);
+        const auto frozen=field->flowState();const int budget=field->textParticleBudget();
+        QSignalSpy updates(field,&DsShaderParticleField::frameAdvanced);
+        field->setSolidFillStart(.2);field->setSolidFillEnd(.8);
+        const double x=std::clamp((progress-.2)/.6,0.,1.);
+        QVERIFY(std::abs(field->glyphOpacity().value(0).toReal()-x*x*(3-2*x))<.0001);
+        field->setSolidFillStart(.8);field->setSolidFillEnd(.2);
+        QVERIFY(std::abs(field->glyphOpacity().value(0).toReal()-x*x*(3-2*x))<.0001);
+        field->setSolidFillStart(progress+.05);field->setSolidFillEnd(progress+.05);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        field->setSolidFillStart(progress-.05);field->setSolidFillEnd(progress-.05);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),1.);
+        field->setSolidFillEnabled(false);QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        QVERIFY(updates.count()>0);QTest::qWait(60);
+        QCOMPARE(field->flowState(),frozen);QCOMPARE(field->phase(),DsShaderParticleField::Forming);
+        QCOMPARE(field->textParticleBudget(),budget);
+        field->setSolidFillStart(-2);field->setSolidFillEnd(4);
+        QCOMPARE(field->solidFillStart(),0.);QCOMPARE(field->solidFillEnd(),1.);
+        field->setSolidFillStart(std::numeric_limits<double>::quiet_NaN());
+        field->setSolidFillEnd(std::numeric_limits<double>::infinity());
+        QCOMPARE(field->solidFillStart(),0.);QCOMPARE(field->solidFillEnd(),1.);
+        field->setRunning(true);QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,2500);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+        field->setSolidFillEnabled(true);QCOMPARE(field->glyphOpacity().value(0).toReal(),1.);
+        field->dissolve();QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,1000);
+        QCOMPARE(field->glyphOpacity().value(0).toReal(),0.);
+    }
+    void particleTextSolidFillBindings() {
+        createView("DsParticleTextTemplate","({active:false})");QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QCOMPARE(view->property("solidFillEnabled").toBool(),true);
+        QCOMPARE(view->property("solidFillStart").toReal(),.75);
+        QCOMPARE(view->property("solidFillEnd").toReal(),1.);
+        view->setProperty("solidFillEnabled",false);view->setProperty("solidFillStart",.4);view->setProperty("solidFillEnd",.6);
+        QVERIFY(!field->solidFillEnabled());QCOMPARE(field->solidFillStart(),.4);QCOMPARE(field->solidFillEnd(),.6);
+    }
+    void particleTextSolidFillHardware() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Particle-only lettering requires the GPU renderer");
+        window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['red'],backgroundColor:'black',textColor:'white',particleCount:400000,"
+            "particleSize:3.4,formationSeconds:0.3,dissolveSeconds:0.4,dissolveLeadSeconds:0,solidFillEnabled:false})");
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","FLOW"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        view->setProperty("active",true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,12000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),12000);
+        view->setProperty("paused",true);QTest::qWait(80);
+        const auto frozen=field->flowState();const int recruited=field->recruitedParticleCount();
+        const auto particles=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!particles.isNull());
+        for(const auto &a:field->glyphOpacity())QCOMPARE(a.toReal(),0.);
+        view->setProperty("brightness",0.);QTest::qWait(80);
+        const auto hidden=window.grabWindow();
+        for(int y=0;y<hidden.height();++y)for(int x=0;x<hidden.width();++x)
+            QVERIFY(hidden.pixelColor(x,y).lightness()<2);
+        view->setProperty("brightness",1.);view->setProperty("solidFillEnabled",true);QTest::qWait(80);
+        const auto solid=window.grabWindow().convertToFormat(QImage::Format_RGB32);
+        for(const auto &a:field->glyphOpacity())QCOMPARE(a.toReal(),1.);
+        QCOMPARE(field->flowState(),frozen);QCOMPARE(field->recruitedParticleCount(),recruited);
+        view->setProperty("brightness",0.);QTest::qWait(80);
+        const auto mask=window.grabWindow().convertToFormat(QImage::Format_RGB32);
+        int letterParticles=0,solidPixels=0,unchangedFlow=0,clear=0;
+        for(int y=0;y<particles.height();++y)for(int x=0;x<particles.width();++x) {
+            const auto a=particles.pixel(x,y),b=solid.pixel(x,y),m=mask.pixel(x,y);
+            if(qGreen(a)>40 && qBlue(a)>40)++letterParticles;
+            if(qGreen(b)>240 && qBlue(b)>240)++solidPixels;
+            if(qRed(m)==0) {++clear;if(a==b)++unchangedFlow;}
+        }
+        qInfo()<<"Solid fill pixels"<<solidPixels<<"particle letter pixels"<<letterParticles
+               <<"unchanged clear pixels"<<unchangedFlow<<"/"<<clear;
+        QVERIFY2(letterParticles>500,"Disabling solid fill must retain visible GPU particle lettering");
+        QVERIFY(solidPixels>500);QVERIFY(particles!=solid);
+        QVERIFY2(unchangedFlow>clear*.95,"Toggling glyph fill must preserve the unrecruited field");
+        const QString dir=localDiagnosticOutput("DSQT_TEXT_FILL_DIR");
+        if(!dir.isEmpty()) {QVERIFY(QDir().mkpath(dir));QVERIFY(particles.save(dir+"/particles-only.png"));
+            QVERIFY(solid.save(dir+"/solid-fill.png"));QVERIFY(mask.save(dir+"/glyph-mask.png"));}
+        view->setProperty("brightness",1.);view->setProperty("solidFillEnabled",false);
+        evaluate("view.beginExit()");QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,3000);
+        QCOMPARE(field->recruitedParticleCount(),0);
+        view->setProperty("paused",true);field->setRunning(false);QTest::qWait(80);
+        const auto released=window.grabWindow();field->setText("");QTest::qWait(80);
+        QCOMPARE(window.grabWindow(),released);
+    }
+    void shaderTextShapingDeadline_data() {
+        QTest::addColumn<QString>("message");
+        QTest::newRow("short") << QStringLiteral("HELLO");
+        QTest::newRow("wrapped") << QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        QTest::newRow("shaped") << QString::fromUtf8("office e\u0301 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â­ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§");
+    }
+    void shaderTextShapingDeadline() {
+        QFETCH(QString,message);
+        createView("DsShaderParticleField","({particleCount:500,formationSeconds:0.35})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->setText(message);field->form();
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,900);
+        QVERIFY(!field->glyphCompletion().isEmpty());
+        for(const auto &p:field->glyphCompletion())QCOMPARE(p.toReal(),1.0);
+        field->dissolve();QTest::qWait(25);field->form();
+        QCOMPARE(field->phase(),DsShaderParticleField::Forming);
+        for(const auto &p:field->glyphOpacity())QCOMPARE(p.toReal(),0.0);
+    }
+    void particleFlowClockAndSlowMotion() {
+        createView("DsShaderParticleField","({particleCount:100})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QCOMPARE(field->flowSpeed(),.12);
+        const auto start=field->flowState(); QTest::qWait(250); const auto end=field->flowState();
+        const double elapsed=end["elapsed"].toDouble()-start["elapsed"].toDouble();
+        QVERIFY(elapsed>.1);
+        QVERIFY(std::abs((end["motion"].toDouble()-start["motion"].toDouble())/elapsed-.12)<.001);
+        field->setRunning(false); const auto frozen=field->flowState();
+        QTest::qWait(80);QCOMPARE(field->flowState(),frozen);
+        field->restoreFlowState({{"elapsed",17.0},{"motion",2.04}});
+        QCOMPARE(field->flowState().value("motion").toDouble(),2.04);
+        field->restoreFlowState({{"elapsed",-1.0},{"motion",0.0}});
+        QCOMPARE(field->flowState().value("elapsed").toDouble(),17.0);
+        field->restoreFlowState({{"elapsed",1.0},{"motion",std::numeric_limits<double>::infinity()}});
+        QCOMPARE(field->flowState().value("motion").toDouble(),2.04);
+    }
+    void particleFlowOwnershipAndNavigation() {
+        createParticleFlowScene();QVERIFY(view);
+
+        auto *background=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(background);
+        QTRY_VERIFY(background->elapsedSeconds()>.03);
+        background->restoreFlowState({{"elapsed",37.0},{"motion",4.44}});
+        const auto before=background->flowState();evaluate("view.showText()");
+        QTRY_VERIFY(view->property("particleBackgroundSuspended").toBool());
+        QTRY_VERIFY(evaluate("view._activePlaylist._front.templateItem._ownsParticleFlow").toBool());
+        auto *text=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(text);
+        QCOMPARE(text,background);QVERIFY(text->isVisible());QVERIFY(text->running());
+        QVERIFY(text->elapsedSeconds()>=before.value("elapsed").toDouble());
+        const auto moving=background->flowState();QTest::qWait(80);
+        QVERIFY(background->flowState().value("elapsed").toDouble()>moving.value("elapsed").toDouble());
+        evaluate("view._activePlaylist.paused=true");
+        const auto paused=text->flowState();QTest::qWait(80);QCOMPARE(text->flowState(),paused);
+        evaluate("view._activePlaylist.paused=false");
+        QTRY_COMPARE(text->phase(),DsShaderParticleField::Formed);
+        const double outgoingTime=text->elapsedSeconds();
+        evaluate("view._activePlaylist.next()");
+        QVERIFY(evaluate("view._activePlaylist._reusingTemplate && !view._activePlaylist._back.templateItem").toBool());
+        QCOMPARE(text->phase(),DsShaderParticleField::Dissolving);
+        QTRY_VERIFY_WITH_TIMEOUT(evaluate("view._activePlaylist._front.slideData.uid === 'b' && view._activePlaylist._front.templateItem._ownsParticleFlow").toBool(),1200);
+        QCOMPARE(qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField")),text);
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QVERIFY(text->elapsedSeconds()>=outgoingTime);QVERIFY(background->running());
+        QTRY_COMPARE(text->phase(),DsShaderParticleField::Formed);
+        const double releasedTime=text->elapsedSeconds();
+        evaluate("view._activePlaylist.next()");
+        QVERIFY(evaluate("view._activePlaylist._back.templateItem.objectName === 'plainFlowSlide' && view._activePlaylist._back.opacity === 1").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),1200);
+        QVERIFY(background->running());QVERIFY(background->isVisible());
+        QVERIFY(background->elapsedSeconds()>=releasedTime);
+        evaluate("view._activePlaylist.next(); view._activePlaylist.next(); view._activePlaylist.prev(); view._activePlaylist.next()");
+        QTRY_VERIFY_WITH_TIMEOUT(!evaluate("view._activePlaylist._transitioning").toBool(),1500);
+        evaluate("view.closePlaylist()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),1500);
+    }
+    void particleTextReuseNavigationAndPause() {
+        createParticleFlowScene();QVERIFY(view);
+        evaluate("view.formation=0.25; view.dissolution=0.35; view.formationDelay=0.12; view.showText()");
+        QTRY_VERIFY(visualChild(view.get(),"particleTextField"));
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QPointer<QObject> original=evaluate("view._activePlaylist._front.templateItem").toQObject();QVERIFY(original);
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        const double before=field->elapsedSeconds();
+        evaluate("view._activePlaylist.next()");
+        QCOMPARE(field->phase(),DsShaderParticleField::Dissolving);
+        QCOMPARE(field->text(),"SLOW FLOW");
+        QCOMPARE(evaluate("view._activePlaylist._front.templateItem").toQObject(),original.data());
+        QVERIFY(evaluate("view._activePlaylist._reusingTemplate && view._activePlaylist._front.opacity === 1 && !view._activePlaylist._back.templateItem").toBool());
+        QTest::qWait(80);QCOMPARE(field->text(),"SLOW FLOW");
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QCOMPARE(field->text(),"CALM CURRENTS");
+        QVERIFY(field->elapsedSeconds()>before);
+        QVERIFY(evaluate("view._particleFlowOwner === view._activePlaylist._front.templateItem").toBool());
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        // Repeated requests finish the existing release and form only the latest requested text.
+        evaluate("view._activePlaylist.prev(); view._activePlaylist.next(); view._activePlaylist.prev()");
+        QCOMPARE(field->text(),"CALM CURRENTS");
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QCOMPARE(field->text(),"SLOW FLOW");QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        // Identical text on a different slide still gets a new formation, with the configured delay.
+        evaluate("view._activePlaylist.slides[1].record.particle_text='SLOW FLOW'; view._activePlaylist.paused=true; view._activePlaylist.next()");
+        QCOMPARE(field->phase(),DsShaderParticleField::Dissolving);
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Forming);
+        QCOMPARE(field->setupStatistics().value("activeDelaySeconds").toDouble(),.12);
+        QTest::qWait(50);const auto frozen=field->flowState();
+        QTest::qWait(180);QCOMPARE(field->flowState(),frozen);
+        evaluate("view._activePlaylist.paused=false");QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        // Leaving the reuse path cancels its pending text change and shows the ordinary slide now.
+        evaluate("view._activePlaylist.prev(); view._activePlaylist.goTo(2)");
+        QVERIFY(evaluate("view._activePlaylist._back.templateItem.objectName === 'plainFlowSlide' && view._activePlaylist._back.opacity === 1").toBool());
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QTRY_VERIFY(!original);QVERIFY(!view->property("particleBackgroundSuspended").toBool());
+    }
+    void particleTextReuseBeforeFormationAndHidden() {
+        createParticleFlowScene();QVERIFY(view);
+        evaluate("view.formationDelay=0.3; view.showText(); view._activePlaylist.next()");
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QTRY_VERIFY(visualChild(view.get(),"particleTextField"));
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QCOMPARE(field->text(),"CALM CURRENTS");
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        evaluate("view._activePlaylist.visible=false; view._activePlaylist.prev()");
+        QVERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        evaluate("view._activePlaylist.visible=true");
+        QTRY_VERIFY(evaluate("view._activePlaylist._front.templateItem.formed").toBool());
+        QCOMPARE(evaluate("view._activePlaylist._front.templateItem.text").toString(),"SLOW FLOW");
+    }
+    void particleTextReuseAutoplayTiming() {
+        createParticleFlowScene();QVERIFY(view);
+        evaluate("view.formation=0.2; view.formationDelay=0.1; view.dissolution=0.5; view.showText()");
+        QTRY_VERIFY(visualChild(view.get(),"particleTextField"));
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        evaluate("view._activePlaylist.fallbackHold=1; view._activePlaylist.ambient=true; view._activePlaylist.next(); view._activePlaylist.paused=true; view._activePlaylist.paused=false");
+        QTest::qWait(300);
+        QCOMPARE(evaluate("view._activePlaylist.index").toInt(),1);
+        QCOMPARE(evaluate("view._activePlaylist._advanceElapsed").toNumber(),0.);
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+        QTest::qWait(350);QCOMPARE(evaluate("view._activePlaylist.index").toInt(),1);
+        QTRY_COMPARE_WITH_TIMEOUT(evaluate("view._activePlaylist.index").toInt(),2,1400);
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        evaluate("view._activePlaylist.ambient=false; view._activePlaylist.goTo(0)");
+        QTRY_VERIFY(!evaluate("view._activePlaylist._transitioning").toBool());
+        QTRY_VERIFY(evaluate("view._activePlaylist._front.templateItem.formed").toBool());
+        evaluate("view._activePlaylist.next(); view.closePlaylist()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),1800);
+    }
+
+    void particleBackgroundHandoffLifecycle() {
+        createParticleFlowScene();QVERIFY(view);
+        evaluate("view.playlistFadeMs=300; view.formation=0.2; view.dissolution=0.35");
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QPointer<QQuickItem> background=qobject_cast<QQuickItem *>(evaluate("view.particleBackground").toQObject());QVERIFY(background);
+        const auto home=background->parentItem();QVERIFY(home);
+        const double initialTime=field->elapsedSeconds();
+        for(int pass=0;pass<3;++pass) {
+            evaluate("view.showText()");
+            QTRY_VERIFY(evaluate("view._activePlaylist.continuousParticleFlow").toBool());
+            QCOMPARE(visualChild(view.get(),"particleTextField"),field);
+            QCOMPARE(background->parentItem(),evaluate("view._activePlaylist._front.templateItem").toQObject());
+            QCOMPARE(evaluate("view._activePlaylist.opacity").toNumber(),1.);
+            QTRY_COMPARE(field->phase(),DsShaderParticleField::Formed);
+            QPointer<QObject> playlist=evaluate("view._activePlaylist").toQObject();QVERIFY(playlist);
+            evaluate("view._activePlaylist.paused=true; view.closePlaylist()");
+            QCOMPARE(field->phase(),DsShaderParticleField::Dissolving);
+            QCOMPARE(playlist->property("opacity").toDouble(),1.);
+            QTest::qWait(100);QVERIFY(playlist);QCOMPARE(playlist->property("opacity").toDouble(),1.);
+            QTRY_VERIFY_WITH_TIMEOUT(!playlist,1800);
+            QVERIFY(background);QCOMPARE(background->parentItem(),home);
+            QCOMPARE(visualChild(view.get(),"shaderParticleField"),field);
+            QCOMPARE(field->text(),QString());QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+            QVERIFY(field->running());QVERIFY(field->elapsedSeconds()>initialTime);
+        }
+        // Closing during a waiting delay must return the same field immediately, without forming stale text.
+        evaluate("view.formationDelay=2; view.showText()");
+        QTRY_VERIFY(evaluate("view._activePlaylist.continuousParticleFlow").toBool());
+        evaluate("view.closePlaylist()");
+        QTRY_VERIFY(!view->property("particleBackgroundSuspended").toBool());
+        QCOMPARE(background->parentItem(),home);QCOMPARE(field->text(),QString());
+    }
+    void particleBackgroundHandoffBrightness_data() {
+        QTest::addColumn<int>("count");QTest::newRow("400k")<<400000;QTest::newRow("1m")<<1000000;
+    }
+    void particleBackgroundHandoffBrightness() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Handoff brightness requires the GPU renderer");
+        QFETCH(int,count);
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
+        window.resize(960,540);createParticleFlowScene();QVERIFY(view);view->setSize({960,540});
+        view->setProperty("flowCount",count);
+        evaluate("view.playlistFadeMs=400; view.flowColors=['white']; view.flowSpeed=0; view.letterColor=Qt.rgba(1,1,1,0); view.formation=0.15; view.dissolution=0.5");
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QTest::qWait(250);
+        const auto before=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!before.isNull());
+        const QRect roi(before.width()/8,before.height()/8,before.width()*3/4,before.height()/2);
+        auto light=[&roi](const QImage &image) {
+            double sum=0;for(int y=roi.top();y<=roi.bottom();++y) {
+                const auto *row=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                for(int x=roi.left();x<=roi.right();++x)sum+=qRed(row[x])+qGreen(row[x])+qBlue(row[x]);
+            }
+            return sum/(roi.width()*roi.height()*3.);
+        };
+        const double reference=light(before);QVERIFY(reference>1);
+        const QString prefix=output+QString("/background-handoff-%1").arg(count);
+        QVERIFY(before.save(prefix+"-before.png"));double minimum=1,maximum=1;QJsonArray samples;
+        for(const QString direction:{QStringLiteral("enter"),QStringLiteral("leave")}) {
+            if(direction=="enter")evaluate("view.showText()");else evaluate("view.closePlaylist()");
+            for(int i=0;i<7;++i) {
+                QTest::qWait(45);const auto image=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!image.isNull());
+                const double ratio=light(image)/reference;minimum=std::min(minimum,ratio);maximum=std::max(maximum,ratio);
+                samples.append(QJsonObject{{"direction",direction},{"sample",i},{"brightnessRatio",ratio}});
+                QVERIFY(image.save(prefix+QString("-%1-%2.png").arg(direction).arg(i)));
+                QCOMPARE(qobject_cast<QObject *>(evaluate("view.particleBackground.field").toQObject()),field);
+            }
+            if(direction=="enter")QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,10000);
+            else QTRY_VERIFY(!view->property("particleBackgroundSuspended").toBool());
+        }
+        QFile result(prefix+".json");QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(QJsonObject{{"count",count},{"minimumBrightnessRatio",minimum},{"maximumBrightnessRatio",maximum},{"samples",samples}}).toJson());result.close();
+        QVERIFY2(minimum>.98,qPrintable(QString("Field dimmed to %1").arg(minimum)));
+        QVERIFY2(maximum<1.02,qPrintable(QString("Field duplicated/brightened to %1").arg(maximum)));
+        QCOMPARE(visualChild(view.get(),"shaderParticleField"),field);QVERIFY(field->running());
+    }
+
+    void particleBackgroundHandoffMotion_data() {
+        QTest::addColumn<int>("count");QTest::newRow("400k")<<400000;QTest::newRow("1m")<<1000000;
+    }
+    void particleBackgroundHandoffMotion() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Native motion verification requires the GPU renderer");
+        QFETCH(int,count);
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
+        window.resize(qRound(1280/window.devicePixelRatio()),qRound(720/window.devicePixelRatio()));
+        createParticleFlowScene();QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(window.width()/3840.);
+        view->setProperty("flowCount",count);
+        evaluate("view.playlistFadeMs=400; view.flowSpeed=0.012; view.formation=1.2; view.formationDelay=0.25; view.dissolution=0.6");
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QTest::qWait(350);QJsonArray passes;
+        for(int pass=0;pass<2;++pass) {
+            QElapsedTimer clock;clock.start();qint64 previous=-1;double maximum=0;QJsonArray gaps;int frames=0;
+            const auto connection=connect(&window,&QQuickWindow::frameSwapped,&window,[&]{
+                const qint64 now=clock.nsecsElapsed();++frames;
+                if(previous>=0){const double gap=(now-previous)/1.e6;maximum=std::max(maximum,gap);gaps.append(gap);}
+                previous=now;
+            });
+            evaluate("view.showText()");
+            QTRY_VERIFY(evaluate("view._activePlaylist.continuousParticleFlow").toBool());
+            QCOMPARE(visualChild(view.get(),"particleTextField"),field);
+            QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+            const auto entry=field->setupStatistics();
+            evaluate("view.closePlaylist()");
+            QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),2500);
+            QTest::qWait(150);disconnect(connection);
+            const auto leave=field->setupStatistics();
+            passes.append(QJsonObject{{"pass",pass},{"fps",frames*1000./clock.elapsed()},
+                {"maximumGapMs",maximum},{"gapsMs",gaps},{"enter",QJsonObject::fromVariantMap(entry)},
+                {"leave",QJsonObject::fromVariantMap(leave)}});
+            QVERIFY(frames>0);QCOMPARE(visualChild(view.get(),"shaderParticleField"),field);
+            // Reparenting the existing isolated layer must preserve the large native geometry.
+            QCOMPARE(entry.value("nativeVertexUploadBytes").toLongLong(),0);
+            QCOMPARE(leave.value("nativeVertexUploadBytes").toLongLong(),0);
+        }
+        QFile result(output+QString("/handoff-motion-%1.json").arg(count));QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(QJsonObject{{"count",count},{"capturesDuringMeasurement",false},{"passes",passes}}).toJson());
+    }
+
+    void particleTextTransitionBrightness_data() {
+        QTest::addColumn<int>("count");
+        QTest::newRow("400k") << 400000;
+        QTest::newRow("1m") << 1000000;
+    }
+    void particleTextTransitionBrightness() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Native field continuity requires the GPU renderer");
+        QFETCH(int,count);
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        QVERIFY(!output.isEmpty());QVERIFY(QDir().mkpath(output));
+        window.resize(960,540);createParticleFlowScene();QVERIFY(view);
+        view->setSize({960,540});view->setProperty("flowCount",count);
+        // A stationary white field with transparent lettering isolates whole-field opacity.
+        evaluate("view.flowColors=['white']; view.flowSpeed=0; view.letterColor=Qt.rgba(1,1,1,0); view.formation=0.15; view.dissolution=0.6; view.showText()");
+        QTRY_VERIFY(visualChild(view.get(),"particleTextField"));
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,12000);
+        QTest::qWait(100);
+        QPointer<QObject> original=evaluate("view._activePlaylist._front.templateItem").toQObject();QVERIFY(original);
+        const auto before=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!before.isNull());
+        const QRect roi(before.width()/8,before.height()/8,before.width()*3/4,before.height()/2);
+        auto light=[&roi](const QImage &image) {
+            double sum=0;
+            for(int y=roi.top();y<=roi.bottom();++y) {
+                const auto *row=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                for(int x=roi.left();x<=roi.right();++x)sum+=qRed(row[x])+qGreen(row[x])+qBlue(row[x]);
+            }
+            return sum/(roi.width()*roi.height()*3.);
+        };
+        const double reference=light(before);QVERIFY(reference>1);
+        const QString prefix=output+QString("/transition-%1").arg(count);
+        QVERIFY(before.save(prefix+"-before.png"));
+        QJsonArray samples;double minimumRatio=1;
+        evaluate("view._activePlaylist.next()");
+        QElapsedTimer time;time.start();
+        for(int i=0;i<7;++i) {
+            QTest::qWait(65);
+            const auto frame=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!frame.isNull());
+            const double ratio=light(frame)/reference;minimumRatio=std::min(minimumRatio,ratio);
+            samples.append(QJsonObject{{"ms",double(time.elapsed())},{"brightnessRatio",ratio}});
+            QVERIFY(frame.save(prefix+QString("-%1.png").arg(i)));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!evaluate("view._activePlaylist._transitioning").toBool(),2000);
+        const bool retained=original && original==evaluate("view._activePlaylist._front.templateItem").toQObject();
+        QFile result(prefix+".json");QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(QJsonObject{{"count",count},{"sameRenderer",retained},
+            {"minimumBrightnessRatio",minimumRatio},{"samples",samples}}).toJson());result.close();
+        QVERIFY2(minimumRatio>.98,qPrintable(QString("Field dimmed to %1 of its initial brightness").arg(minimumRatio)));
+        QVERIFY(retained);
+        QCOMPARE(visualChild(view.get(),"particleTextField"),field);
+        QVERIFY(evaluate("view._activePlaylist._front.opacity === 1 && view._activePlaylist._front.templateItem._ownsParticleFlow && !view._activePlaylist._back.templateItem").toBool());
+    }
+
+    void particleFlowAmbientPreemptsAndRestores() {
+        createParticleFlowScene();QVERIFY(view);
+        evaluate("view.showText()");
+        QTRY_VERIFY(evaluate("view._activePlaylist._front.templateItem._ownsParticleFlow").toBool());
+        evaluate("view.showAmbient({ambient:true,slides:[{uid:'idle',typeUid:'particle',record:{particle_text:'REST'}}]})");
+        QTRY_VERIFY(evaluate("view._ambientPlaylist._front.templateItem._ownsParticleFlow").toBool());
+        QVERIFY(!evaluate("view._activePlaylist._front.templateItem._ownsParticleFlow").toBool());
+        QVERIFY(evaluate("view.particleBackground.flowOwner === view._ambientPlaylist._front.templateItem").toBool());
+        QCOMPARE(evaluate("view.particleBackground.field.text").toString(),"REST");
+        evaluate("view.hideAmbient()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("ambientShown").toBool(),1000);
+        QTRY_VERIFY(evaluate("view._activePlaylist._front.templateItem._ownsParticleFlow").toBool());
+        evaluate("view.closePlaylist()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("particleBackgroundSuspended").toBool(),1500);
+    }
+    void particleFlowMotionPreview() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR")+"/motion";
+        if(localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty()
+                || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Motion recording requires the GPU visual verification run");
+        QVERIFY(QDir().mkpath(output));
+        window.resize(qRound(1280/window.devicePixelRatio()),qRound(720/window.devicePixelRatio()));
+        createParticleFlowScene();QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(window.width()/3840.);
+        view->setProperty("flowCount",400000);view->setProperty("formation",6.);view->setProperty("dissolution",4.);
+        QTest::qWait(500);QElapsedTimer time;time.start();QJsonArray timing;
+        for(int i=0;i<120;++i) {
+            const qint64 deadline=i*100;
+            if(time.elapsed()<deadline)QTest::qWait(int(deadline-time.elapsed()));
+            if(i==10)evaluate("view.showText()");
+            if(i==80)evaluate("view._activePlaylist.goTo(2)");
+            const auto image=window.grabWindow();QVERIFY(!image.isNull());
+            QVERIFY(image.save(output+QString("/frame-%1.png").arg(i,4,10,QChar('0'))));
+            timing.append(QJsonObject{{"frame",i},{"wallMs",double(time.elapsed())}});
+        }
+        QFile result(output+"/timing.json");QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(timing).toJson());window.resize(640,480);
+    }
+
+    void particleFlowVisualAndMenuPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Unified flow visual/performance verification requires GPU output");
+        QVERIFY(QDir().mkpath(output));
+        const int captureWidth=1280;
+        window.resize(qRound(captureWidth/window.devicePixelRatio()),qRound(720/window.devicePixelRatio()));
+        QJsonArray metrics;
+        for(const int count:{400000,1000000}) {
+            createParticleFlowScene();QVERIFY(view);
+            view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);
+            view->setScale(window.width()/3840.);view->setProperty("flowCount",count);
+            view->setProperty("formation",8.);view->setProperty("dissolution",4.);
+            QQmlComponent menuComponent(&engine);
+            menuComponent.setData(R"(
+                import QtQuick
+                import Dsqt.Core
+                import Dsqt.Waffles
+                DsQuickMenu {
+                    x:1920;y:1080;closeTimer:0;config:({fontSize:16})
+                    model:[{iconText:"Content"},{iconText:"Whiteboard"},{iconText:"Forward"},
+                        {iconText:"Arrange"},{iconText:"Close Assets"},{iconText:"Gather"},
+                        {iconText:"Back"},{iconText:"Asset Browsing"},{iconText:"Ambient"}]
+                }
+            )",QUrl());
+            QVERIFY2(menuComponent.isReady(),qPrintable(menuComponent.errorString()));
+            auto *menu=qobject_cast<QQuickItem *>(menuComponent.create());QVERIFY(menu);
+            menu->setParent(view.get());menu->setParentItem(view.get());menu->setZ(1000);
+            engine.globalObject().setProperty("flowMenu",engine.newQObject(menu));
+            QTest::qWait(700);
+            for(const QString phase:{QStringLiteral("background"),QStringLiteral("forming"),QStringLiteral("formed"),QStringLiteral("dissolving")}) {
+                if(phase=="forming") evaluate("view.showText()");
+                if(phase=="formed") QTRY_VERIFY_WITH_TIMEOUT(evaluate("view._activePlaylist._front.templateItem.formed").toBool(),12000);
+                if(phase=="dissolving") evaluate("view._activePlaylist.next()");
+                QTest::qWait(100);
+                for(const QString menuState:{QStringLiteral("closed"),QStringLiteral("open"),QStringLiteral("highlight")}) {
+                    if(menuState=="closed") evaluate("flowMenu.closeMenu()");
+                    if(menuState=="open") evaluate("flowMenu.openMenu(false)");
+                    QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+                    QElapsedTimer time;time.start();
+                    for(int i=0;i<20;++i) {
+                        if(menuState=="highlight") evaluate(QString("flowMenu.selection = 1 << %1").arg(i%9));
+                        QTest::qWait(40);
+                    }
+                    metrics.append(QJsonObject{{"count",count},{"phase",phase},{"menu",menuState},
+                        {"fps",frames.count()*1000./time.elapsed()}});
+                    QVERIFY(frames.count()>0);
+                }
+                evaluate("flowMenu.closeMenu()");QTest::qWait(100);
+                QVERIFY(window.grabWindow().save(output+QString("/%1-%2.png").arg(count).arg(phase)));
+                QVERIFY(evaluate("!view.particleBackgroundSuspended || view.particleBackground.flowOwner === view._activePlaylist._front.templateItem").toBool());
+            }
+        }
+        QFile result(output+"/performance.json");QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(QJsonObject{{"backend",int(window.rendererInterface()->graphicsApi())},
+            {"physicalWidth",window.grabWindow().width()},{"physicalHeight",window.grabWindow().height()},
+            {"results",metrics}}).toJson());
+        engine.globalObject().setProperty("flowMenu",QJSValue());
+        window.resize(640,480);
+    }
+
+    void particleBorrowingBudgetUsesInkAndSize() {
+        const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);const auto families=QFontDatabase::applicationFontFamilies(fontId);QVERIFY(!families.isEmpty());
+        createView("DsShaderParticleField","({running:false,text:'FLOW',particleCount:400000,particleSize:3.4})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        QFont font=field->font();font.setFamily(families.first());font.setPixelSize(64);field->setFont(font);
+        const int small=field->textParticleBudget();QVERIFY(small>0);
+        field->setParticleCount(1000000);QCOMPARE(field->textParticleBudget(),small);
+        field->setParticleSize(1.7);const int fine=field->textParticleBudget();
+        QVERIFY(fine>=small*3 && fine<=small*4+1);
+        field->setParticleSize(3.4);font.setPixelSize(128);field->setFont(font);
+        QVERIFY(field->textParticleBudget()>small*3);
+        field->setParticleCount(100);QVERIFY(field->textParticleBudget()<=50);
+        field->setText("");QCOMPARE(field->textParticleBudget(),0);
+    }
+    void particleLetterDensityBudget() {
+        const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);const auto families=QFontDatabase::applicationFontFamilies(fontId);QVERIFY(!families.isEmpty());
+        createView("DsParticleTextTemplate","({active:false,particleCount:400000,particleSize:3.4})");QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QCOMPARE(view->property("particleDensity").toReal(),1.);QCOMPARE(field->particleDensity(),1.);
+        QFont font(families.first());font.setPixelSize(96);font.setWeight(QFont::Bold);field->setFont(font);
+        field->setText("FLOW");const int base=field->textParticleBudget();QVERIFY(base>10 && base<10000);
+        const auto frozen=field->flowState();const auto completion=field->glyphCompletion();
+        for(qreal density:{.5,1.,2.,4.}) {
+            view->setProperty("particleDensity",density);QCOMPARE(field->particleDensity(),density);
+            QVERIFY(std::abs(field->textParticleBudget()-base*density)<=4.);
+            QCOMPARE(field->flowState(),frozen);QCOMPARE(field->glyphCompletion(),completion);
+            QCOMPARE(field->particleCount(),400000);QCOMPARE(field->particleSize(),3.4);
+        }
+        field->setParticleDensity(std::numeric_limits<double>::quiet_NaN());
+        field->setParticleDensity(std::numeric_limits<double>::infinity());QCOMPARE(field->particleDensity(),4.);
+        field->setParticleDensity(-1);QCOMPARE(field->particleDensity(),.1);
+        field->setParticleDensity(100);QCOMPARE(field->particleDensity(),16.);
+        field->setFormationSeconds(2);field->form();field->setRunning(true);
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphCompletion().value(0).toReal()>.2,3000);
+        field->setRunning(false);QCOMPARE(field->phase(),DsShaderParticleField::Forming);
+        const auto formingClock=field->flowState();const auto formingProgress=field->glyphCompletion();
+        field->setParticleDensity(2);QTest::qWait(60);
+        QCOMPARE(field->phase(),DsShaderParticleField::Forming);
+        QCOMPARE(field->flowState(),formingClock);QCOMPARE(field->glyphCompletion(),formingProgress);
+        field->setParticleDensity(16);
+        field->setParticleCount(1000000);field->setParticleSize(.3);QCOMPARE(field->textParticleBudget(),65536);
+        field->setParticleCount(100);QCOMPARE(field->textParticleBudget(),50);
+        field->setText("");QCOMPARE(field->textParticleBudget(),0);
+    }
+    void particleLetterDensityHardware() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Letter density image comparisons require the GPU renderer");
+        window.resize(960,540);window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['red'],backgroundColor:'black',textColor:'white',particleCount:400000,"
+            "particleSize:3.4,formationSeconds:0.3,dissolveSeconds:0.4,dissolveLeadSeconds:0,solidFillEnabled:false})");
+        QVERIFY(view);view->setSize({1920,1080});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(.5);
+        QFont font("Roboto");font.setPixelSize(240);font.setWeight(QFont::Bold);view->setProperty("textFont",font);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","FLOW"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        view->setProperty("active",true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,12000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),12000);
+        view->setProperty("paused",true);QTest::qWait(60);
+        const auto frozen=field->flowState();const int base=field->textParticleBudget();
+        view->setProperty("solidFillEnabled",true);view->setProperty("brightness",0.);QTest::qWait(60);
+        const auto mask=window.grabWindow().convertToFormat(QImage::Format_RGB32);QRect inkBounds;
+        for(int y=0;y<mask.height();++y)for(int x=0;x<mask.width();++x)
+            if(qRed(mask.pixel(x,y))>0)inkBounds=inkBounds.united(QRect(x,y,1,1));
+        QVERIFY(!inkBounds.isEmpty());inkBounds.adjust(-12,-12,12,12);
+        view->setProperty("solidFillEnabled",false);view->setProperty("brightness",1.);
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if(!dir.isEmpty())QVERIFY(QDir().mkpath(dir));
+        QJsonArray metrics;int previousPixels=0;QImage held;
+        for(qreal density:{.5,1.,2.,4.}) {
+            view->setProperty("particleDensity",density);
+            QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),12000);
+            QTest::qWait(80);held=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!held.isNull());
+            const int recruited=field->recruitedParticleCount();
+            QVERIFY(std::abs(recruited-base*density)<=4.);
+            QCOMPARE(field->flowState(),frozen);QCOMPARE(field->phase(),DsShaderParticleField::Formed);
+            QCOMPARE(field->particleCount(),400000);QCOMPARE(field->particleSize(),3.4);
+            for(const auto &a:field->glyphOpacity())QCOMPARE(a.toReal(),0.);
+            int white=0;
+            for(int y=0;y<held.height();++y)for(int x=0;x<held.width();++x)
+                if(qGreen(held.pixel(x,y))>64 && qBlue(held.pixel(x,y))>64)++white;
+            metrics.append(QJsonObject{{"density",density},{"recruited",recruited},{"letterPixels",white}});
+            qInfo()<<"Letter density"<<density<<"recruited"<<recruited<<"letter pixels"<<white;
+            if(!dir.isEmpty())QVERIFY(held.save(dir+QString("/letter-density-%1.png").arg(density)));
+            QVERIFY2(white>200 && white>previousPixels,"Higher density must visibly increase particle letter coverage");
+            previousPixels=white;
+        }
+        // Removing text at the same paused clock exposes the original complete
+        // field; borrowed seeds can remove original pixels, never add a cloud.
+        field->setText("");QTest::qWait(100);
+        const auto free=window.grabWindow().convertToFormat(QImage::Format_RGB32);
+        int clear=0,unchanged=0,gained=0,red=0;
+        for(int y=0;y<held.height();++y)for(int x=0;x<held.width();++x)if(!inkBounds.contains(x,y)) {
+            const auto a=held.pixel(x,y),b=free.pixel(x,y);++clear;
+            if(a==b)++unchanged;if(qRed(a)>qRed(b)+2)++gained;if(qRed(a)>24)++red;
+        }
+        QVERIFY(red>500);QVERIFY(unchanged>clear*.75);
+        QVERIFY2(gained<=std::max(8,clear/100000),"Density must borrow from the original field without adding particles");
+        if(!dir.isEmpty()) {
+            QFile file(dir+"/letter-density-metrics.json");QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(QJsonObject{{"densities",metrics},{"outsidePixels",clear},{"outsideUnchanged",unchanged},
+                {"outsideGained",gained},{"baseBudget",base}}).toJson());
+        }
+        field->setText("FLOW");QTRY_COMPARE(field->recruitedParticleCount(),field->textParticleBudget());
+        view->setProperty("paused",false);QTest::qWait(80);const auto moving=window.grabWindow();
+        QTest::qWait(180);QVERIFY(window.grabWindow()!=moving);
+        evaluate("view.beginExit()");QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,3000);
+        QCOMPARE(field->recruitedParticleCount(),0);view->setProperty("paused",true);field->setRunning(false);
+        QTest::qWait(80);const auto released=window.grabWindow();field->setText("");QTest::qWait(80);
+        QCOMPARE(window.grabWindow(),released);
+    }
+    void particleDestinationDistribution_data() {
+        QTest::addColumn<int>("count");QTest::addColumn<QString>("message");
+        const QList<QPair<QString,QString>> messages={{"short","FLOW"},{"thin","iIl! 1"},
+            {"counters","B8O"},{"wrapped","EVEN PARTICLES\nFLOW THROUGH LETTERS"}};
+        for(int count:{400000,1000000})for(const auto &message:messages)
+            QTest::newRow(qPrintable(message.first+QString("-%1").arg(count)))<<count<<message.second;
+    }
+    void particleDestinationDistribution() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Destination coverage verification requires the GPU renderer");
+        QFETCH(int,count);QFETCH(QString,message);
+        const bool baseline=qEnvironmentVariableIsSet("DSQT_DISTRIBUTION_BASELINE");
+        const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);const auto families=QFontDatabase::applicationFontFamilies(fontId);QVERIFY(!families.isEmpty());
+        window.resize(960,540);window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['red'],backgroundColor:'black',textColor:'white',particleSize:3.4,"
+            "formationSeconds:0.3,dissolveSeconds:0.4,dissolveLeadSeconds:0,solidFillEnabled:false})");QVERIFY(view);
+        view->setSize({1920,1080});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(.5);
+        QFont font(families.first());font.setPixelSize(240);font.setWeight(QFont::Bold);
+        view->setProperty("textFont",font);view->setProperty("particleCount",count);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text",message}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QElapsedTimer startup;startup.start();view->setProperty("active",true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),15000);
+        const qint64 startupMs=startup.elapsed();view->setProperty("paused",true);QTest::qWait(60);
+        const auto frozen=field->flowState();
+        view->setProperty("brightness",0.);view->setProperty("solidFillEnabled",true);QTest::qWait(60);
+        const auto mask=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!mask.isNull());
+        const int w=mask.width(),h=mask.height();std::vector<unsigned char> outside(size_t(w*h),0);
+        std::vector<int> queue;queue.reserve(size_t(w*h));
+        auto add=[&](int x,int y) {const int i=y*w+x;if(!outside[size_t(i)] && qRed(mask.pixel(x,y))==0) {
+            outside[size_t(i)]=1;queue.push_back(i);}};
+        for(int x=0;x<w;++x){add(x,0);add(x,h-1);}for(int y=0;y<h;++y){add(0,y);add(w-1,y);}
+        for(size_t i=0;i<queue.size();++i){const int x=queue[i]%w,y=queue[i]/w;
+            if(x) add(x-1,y);if(x+1<w)add(x+1,y);if(y)add(x,y-1);if(y+1<h)add(x,y+1);}
+        std::vector<int> holePixels;
+        const int holeMargin=int(std::ceil(3.4*1.1*1.25*.5*w/window.width()))+2;
+        for(int y=holeMargin;y<h-holeMargin;++y)for(int x=holeMargin;x<w-holeMargin;++x)
+                if(!outside[size_t(y*w+x)] && qRed(mask.pixel(x,y))==0) {
+            bool deep=true;
+            for(int dy=-holeMargin;dy<=holeMargin && deep;++dy)for(int dx=-holeMargin;dx<=holeMargin;++dx)
+                if(outside[size_t((y+dy)*w+x+dx)] || qRed(mask.pixel(x+dx,y+dy))!=0){deep=false;break;}
+            if(deep)holePixels.push_back(y*w+x);
+        }
+        view->setProperty("brightness",1.);view->setProperty("solidFillEnabled",false);
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR")+"/distribution-"+QString::fromLatin1(QTest::currentDataTag());
+        QVERIFY(QDir().mkpath(dir));QVERIFY(mask.save(dir+"/mask.png"));QJsonArray metrics;
+        for(qreal density:{.5,1.,2.,4.}) {
+            QSignalSpy assembled(&window,&QQuickWindow::frameSwapped);
+            QElapsedTimer setup;setup.start();view->setProperty("particleDensity",density);
+            QTRY_VERIFY_WITH_TIMEOUT(assembled.count()>0,15000);
+            QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),15000);
+            const qint64 setupMs=setup.elapsed();QTest::qWait(60);
+            const auto image=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!image.isNull());
+            int ink=0,covered=0,cells=0,occupied=0,leaks=0;
+            for(int y=0;y<h;++y)for(int x=0;x<w;++x)if(qRed(mask.pixel(x,y))>240) {
+                ++ink;if(qGreen(image.pixel(x,y))>64)++covered;}
+            for(int by=0;by+8<=h;by+=8)for(int bx=0;bx+8<=w;bx+=8) {
+                int solid=0,lit=0;for(int y=by;y<by+8;++y)for(int x=bx;x<bx+8;++x)
+                    if(qRed(mask.pixel(x,y))>240){++solid;if(qGreen(image.pixel(x,y))>64)++lit;}
+                if(solid>=48){++cells;if(lit>=8)++occupied;}
+            }
+            for(int i:holePixels)if(qGreen(image.pixel(i%w,i/w))>32)++leaks;
+            const double coverage=double(covered)/std::max(1,ink),occupancy=double(occupied)/std::max(1,cells);
+            metrics.append(QJsonObject{{"density",density},{"budget",field->textParticleBudget()},
+                {"recruited",field->recruitedParticleCount()},{"coverage",coverage},{"cellOccupancy",occupancy},
+                {"inkPixels",ink},{"holePixels",int(holePixels.size())},{"holeLeaks",leaks},
+                {"setupMs",double(setupMs)},{"meanDistance",field->meanRecruitmentDistance()}});
+            qInfo()<<"Distribution"<<density<<"coverage"<<coverage<<"cells"<<occupancy<<"setup ms"<<setupMs;
+            QVERIFY(image.save(dir+QString("/density-%1.png").arg(density)));
+            QCOMPARE(field->particleCount(),count);QCOMPARE(field->flowState(),frozen);
+            QCOMPARE(field->phase(),DsShaderParticleField::Formed);
+            QCOMPARE(field->recruitedParticleCount(),field->textParticleBudget());
+            QVERIFY(leaks<=std::max(2,int(holePixels.size())/1000));
+            if(!baseline) {QVERIFY2(coverage>(density<1?.30:.60),"Particles must cover the filled letter interiors");
+                QVERIFY2(occupancy>(density<1?.65:.90),"Particles must reach cells throughout the glyphs");}
+        }
+        view->setProperty("paused",false);QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+        QElapsedTimer duration;duration.start();QTest::qWait(900);const double fps=frames.count()*1000./duration.elapsed();
+        QFile file(dir+"/metrics.json");QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(QJsonObject{{"baseline",baseline},{"count",count},{"startupMs",double(startupMs)},
+            {"densities",metrics},{"holdFrames",frames.count()},{"holdMilliseconds",double(duration.elapsed())},{"holdFps",fps}}).toJson());
+        QVERIFY(frames.count()>0);evaluate("view.beginExit()");
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,4000);
+        QCOMPARE(field->recruitedParticleCount(),0);
+    }
+    void particleDestinationHoldPerformance_data() {
+        QTest::addColumn<int>("count");QTest::newRow("400000")<<400000;QTest::newRow("1000000")<<1000000;
+    }
+    void particleDestinationHoldPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Particle hold performance requires the GPU renderer");
+        QFETCH(int,count);window.resize(960,540);window.setColor(Qt::black);
+        const int fontId=QFontDatabase::addApplicationFont(
+            QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['red'],backgroundColor:'black',textColor:'white',particleSize:3.4,"
+            "formationSeconds:0.3,dissolveLeadSeconds:0,solidFillEnabled:false,particleDensity:1})");QVERIFY(view);
+        view->setSize({1920,1080});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(.5);
+        QFont font(QFontDatabase::applicationFontFamilies(fontId).first());font.setPixelSize(240);font.setWeight(QFont::Bold);
+        view->setProperty("textFont",font);view->setProperty("particleCount",count);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","FLOW"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QElapsedTimer startup;startup.start();view->setProperty("active",true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),15000);
+        const qint64 startupMs=startup.elapsed();QTest::qWait(300);
+        QJsonArray samples;
+        for(int sample=0;sample<3;++sample) {
+            QSignalSpy frames(&window,&QQuickWindow::frameSwapped);QElapsedTimer elapsed;elapsed.start();QTest::qWait(1000);
+            const qint64 ms=elapsed.elapsed();const double fps=frames.count()*1000./ms;
+            samples.append(QJsonObject{{"frames",frames.count()},{"milliseconds",double(ms)},{"fps",fps}});
+            qInfo()<<"Capture-free hold"<<count<<"sample"<<sample<<"fps"<<fps;
+            QVERIFY(frames.count()>0);
+        }
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");QVERIFY(QDir().mkpath(dir));
+        QFile file(dir+QString("/hold-performance-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(QJsonObject{{"count",count},{"startupMs",double(startupMs)},
+            {"recruited",field->recruitedParticleCount()},{"captures",false},{"samples",samples}}).toJson());
+    }
+    void shaderTextUniformFade() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Uniform-driven mask fade requires a hardware renderer");
+        window.setColor(Qt::black);
+        createView("DsShaderParticleField",
+            "({text:'O',particleCount:100,brightness:0,formationSeconds:2,solidFillStart:0,solidFillEnd:1})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->setTextColor(QColor(80,160,240,200));field->form();
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphOpacity().value(0).toReal()>.3,3000);
+        field->setRunning(false);const qreal fill=field->glyphOpacity().value(0).toReal();
+        QVERIFY(fill>.3 && fill<.9);
+        auto maxBlue=[&] {
+            const auto image=window.grabWindow().convertToFormat(QImage::Format_RGB32);int blue=0;
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)blue=std::max(blue,qBlue(image.pixel(x,y)));
+            return blue;
+        };
+        QTest::qWait(50);const double expected=240.*(200./255.)*fill;
+        QVERIFY2(std::abs(maxBlue()-expected)<3,"Partial glyph alpha must match its colored premultiplied mask");
+        view->setOpacity(.5);QTest::qWait(50);
+        QVERIFY2(std::abs(maxBlue()-expected*.5)<3,"The shader fade must preserve inherited item opacity");
+        field->setSolidFillEnabled(false);QTest::qWait(50);QCOMPARE(maxBlue(),0);
+    }
+    void particleAsyncPreparationLifecycle() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Asynchronous recruitment is used by the hardware field");
+        window.resize(960,540);
+        createView("DsShaderParticleField","({particleCount:400000,particleSize:3.4,formationDelaySeconds:1.5,formationSeconds:0.3})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        view->setSize({1920,1080});view->setScale(.5);view->setTransformOrigin(QQuickItem::TopLeft);
+        QTest::qWait(250);field->setText("FLOW");field->form();
+        auto ready=[&] {const auto stats=field->setupStatistics();return !stats["preparing"].toBool()
+            && stats["appliedRevision"].toInt()==stats["requestedRevision"].toInt();};
+        QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);
+        auto stats=field->setupStatistics();QVERIFY(stats["preparationError"].toString().isEmpty());
+        QCOMPARE(stats["nativeVertexUploadBytes"].toLongLong(),0);
+        QVERIFY(stats["targetUploadBytes"].toLongLong()<6000000);
+        QVERIFY(stats["waiting"].toBool());QCOMPARE(field->recruitedParticleCount(),0);
+        field->setRunning(false);const auto frozen=field->flowState();
+        for(int change=0;change<6;++change) {
+            field->setText(QString("NEW %1\nTEXT").arg(change));field->form();
+            field->setParticleDensity(1.+change);QTest::qWait(12);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QCOMPARE(field->text(),QString("NEW 5\nTEXT"));
+        QCOMPARE(field->flowState(),frozen);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        QCOMPARE(field->dissolve(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QTest::qWait(250);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QCOMPARE(field->recruitedParticleCount(),0);
+        // Destruction and navigation must not wait for a job or let it publish to the next item.
+        field->setFormationDelaySeconds(0);field->setParticleCount(1000000);field->setRunning(true);
+        field->form();QTest::qWait(20);view.reset();
+        createView("DsShaderParticleField","({text:'NEXT',particleCount:100,formationSeconds:0.1})");
+        auto *next=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(next);next->form();
+        QTRY_COMPARE_WITH_TIMEOUT(next->phase(),DsShaderParticleField::Formed,3000);
+        QTest::qWait(500);QCOMPARE(next->text(),QString("NEXT"));QCOMPARE(next->particleCount(),100);
+    }
+    void particleTargetDataLimits() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("GPU target data");
+        createView("DsShaderParticleField","({text:'FLOW',particleCount:400000,particleSize:0.3,particleDensity:16,formationSeconds:0.2})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+        field->form();QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),65536,15000);
+        QVERIFY(field->setupStatistics()["preparationError"].toString().isEmpty());
+        QVERIFY(field->setupStatistics()["targetUploadBytes"].toLongLong()<6000000);
+        field->setRunning(false);const auto still=window.grabWindow();QTest::qWait(50);QCOMPARE(window.grabWindow(),still);
+    }
+    void particleFormationStartPerformance_data() {
+        QTest::addColumn<int>("count");QTest::addColumn<double>("delay");
+        for(int count:{400000,1000000})for(double delay:{0.,1.5})
+            QTest::newRow(qPrintable(QString("%1-delay%2").arg(count).arg(delay)))<<count<<delay;
+    }
+    void particleFormationStartPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Onset timing requires hardware rendering");
+        const QString folder=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if(folder.isEmpty())QSKIP("Set DSQT_FLOW_VISUAL_DIR to record onset timings");
+        QFETCH(int,count);QFETCH(double,delay);window.resize(1456,491);window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,particleSize:3.4,flowSpeed:0.12,depthStrength:2,swarmScale:1.15,"
+            "formationSeconds:2.5,dissolveSeconds:0.1,dissolveLeadSeconds:0,particleDensity:1,"
+            "solidFillStart:0,solidFillEnd:1,colors:['white','red'],backgroundColor:'black'})");
+        QVERIFY(view);view->setSize({4800,1620});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1456./4800.);
+        view->setProperty("particleCount",count);view->setProperty("formationDelaySeconds",delay);
+        QFont font("Noto Sans");font.setPixelSize(320);font.setWeight(QFont::Bold);view->setProperty("textFont",font);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","NATURAL FLOW"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        field->setRunning(true);QTest::qWait(400);QJsonArray passes;
+        for(int pass=0;pass<2;++pass) {
+            QElapsedTimer timer;timer.start();QJsonArray gaps;qint64 previous=0;double longest=0,onsetLongest=0;
+            const auto connection=connect(&window,&QQuickWindow::frameSwapped,this,[&] {
+                const qint64 now=timer.nsecsElapsed();
+                {const double ms=double(now-previous)/1.e6;const double at=double(now)/1.e6;
+                    gaps.append(QJsonObject{{"atMs",at},{"gapMs",ms}});longest=std::max(longest,ms);
+                    if(at>=delay*1000.-100 && at-ms<=delay*1000.+600)onsetLongest=std::max(onsetLongest,ms);}
+                previous=now;
+            });
+            if(pass==0)view->setProperty("active",true);else field->form();
+            QTest::qWait(int(delay*1000)+850);
+            QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+            disconnect(connection);
+            passes.append(QJsonObject{{"pass",pass},{"wholeWindowMaxMs",longest},{"onsetMaxMs",onsetLongest},
+                {"gaps",gaps},{"setup",QJsonObject::fromVariantMap(field->setupStatistics())}});
+            qInfo()<<"Onset"<<count<<delay<<pass<<"whole max"<<longest<<"onset max"<<onsetLongest;
+            QVERIFY(!gaps.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,15000);
+            if(pass==0){field->dissolve();QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,2000);QTest::qWait(80);}
+        }
+        QVERIFY(QDir().mkpath(folder));QFile file(folder+QString("/onset-%1.json").arg(QTest::currentDataTag()));
+        QVERIFY(file.open(QIODevice::WriteOnly));file.write(QJsonDocument(QJsonObject{{"count",count},{"delay",delay},
+            {"captures",false},{"includesFirstPresent",true},{"dpr",window.devicePixelRatio()},{"passes",passes}}).toJson());
+    }
+    void particleFormationPerformance_data() {
+        QTest::addColumn<int>("count");QTest::addColumn<bool>("solid");
+        for(int count:{400000,1000000})for(bool solid:{false,true})
+            QTest::newRow(qPrintable(QString("%1-%2").arg(count).arg(solid?"solid":"particles")))<<count<<solid;
+    }
+    void particleFormationPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLOW_VISUAL_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Formation performance requires a hardware renderer");
+        QFETCH(int,count);QFETCH(bool,solid);
+        const QString folder=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if(folder.isEmpty())QSKIP("Set DSQT_FLOW_VISUAL_DIR to record formation measurements");
+        window.resize(1456,491);window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['white','white','red'],backgroundColor:'black',textColor:'white',"
+            "particleSize:3.4,flowSpeed:0.12,depthStrength:2,swarmScale:1.15,formationDelaySeconds:0,"
+            "formationSeconds:6,dissolveLeadSeconds:0,solidFillStart:0,solidFillEnd:1,particleDensity:1})");
+        QVERIFY(view);view->setSize({4800,1620});view->setTransformOrigin(QQuickItem::TopLeft);
+        view->setScale(1456./4800.);
+        QFont font("Noto Sans");font.setPixelSize(320);font.setWeight(QFont::Bold);
+        view->setProperty("textFont",font);view->setProperty("particleCount",count);
+        view->setProperty("solidFillEnabled",solid);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","NATURAL FLOW"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QJsonArray stages;
+        auto sample=[&](const char *name,int milliseconds) {
+            QElapsedTimer timer;timer.start();QList<double> gaps;qint64 previous=0;
+            auto connection=connect(&window,&QQuickWindow::frameSwapped,this,[&] {
+                const qint64 now=timer.nsecsElapsed();if(previous)gaps<<double(now-previous)/1.e6;previous=now;
+            });
+            QTest::qWait(milliseconds);disconnect(connection);
+            const double elapsed=timer.nsecsElapsed()/1.e6;
+            std::sort(gaps.begin(),gaps.end());
+            auto percentile=[&](double p){return gaps.isEmpty()?0.:gaps[qsizetype((gaps.size()-1)*p)];};
+            stages.append(QJsonObject{{"stage",name},{"frames",int(gaps.size()+1)},{"ms",elapsed},
+                {"fps",(gaps.size()+1)*1000./elapsed},{"p50",percentile(.5)},{"p95",percentile(.95)},
+                {"p99",percentile(.99)},{"recruited",field->recruitedParticleCount()}});
+            qInfo()<<"Formation stage"<<count<<solid<<name<<"fps"<<(gaps.size()+1)*1000./elapsed
+                <<"p95"<<percentile(.95);
+            return !gaps.isEmpty();
+        };
+        field->setRunning(true);QTest::qWait(300);QVERIFY(sample("flow",1200));
+        QElapsedTimer startup;startup.start();view->setProperty("active",true);
+        QTRY_VERIFY_WITH_TIMEOUT(field->recruitedParticleCount()>0,15000);
+        const double setupMs=startup.elapsed();
+        QVERIFY(sample("forming-early",1500));QVERIFY(sample("forming-middle",1500));
+        QVERIFY(sample("forming-late",1500));
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,10000);
+        QVERIFY(sample("formed",1200));
+        QVERIFY(QDir().mkpath(folder));QFile output(folder+QString("/formation-%1.json").arg(QTest::currentDataTag()));
+        QVERIFY(output.open(QIODevice::WriteOnly));output.write(QJsonDocument(QJsonObject{
+            {"count",count},{"solid",solid},{"worldWidth",4800},{"worldHeight",1620},
+            {"windowWidth",window.width()},{"windowHeight",window.height()},
+            {"dpr",window.devicePixelRatio()},{"setupMs",setupMs},{"captures",false},{"stages",stages}}).toJson());
+        QCOMPARE(field->particleCount(),count);QCOMPARE(field->recruitedParticleCount(),field->textParticleBudget());
+    }
+    void particleFormationDelayClock() {
+        createView("DsShaderParticleField","({text:'WAIT',particleCount:100,formationDelaySeconds:0.45,formationSeconds:0.2,solidFillStart:0,solidFillEnd:0})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);field->form();
+        const auto start=field->elapsedSeconds();QTest::qWait(120);
+        QVERIFY(field->elapsedSeconds()>start);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        QCOMPARE(field->recruitedParticleCount(),0);
+        for(const auto &v:field->glyphCompletion())QCOMPARE(v.toReal(),0.);
+        for(const auto &v:field->glyphOpacity())QCOMPARE(v.toReal(),0.);
+        field->setRunning(false);const auto frozen=field->flowState();QTest::qWait(180);
+        QCOMPARE(field->flowState(),frozen);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        field->restoreFlowState({{"elapsed",100.},{"motion",12.}});
+        QVERIFY(field->setupStatistics()["waiting"].toBool());
+        field->setRunning(true);QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["waiting"].toBool(),1000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,700);
+        field->setFormationDelaySeconds(-1);QCOMPARE(field->formationDelaySeconds(),0.);
+        field->setFormationDelaySeconds(1000);QCOMPARE(field->formationDelaySeconds(),300.);
+        field->setFormationDelaySeconds(std::numeric_limits<double>::quiet_NaN());
+        field->setFormationDelaySeconds(std::numeric_limits<double>::infinity());QCOMPARE(field->formationDelaySeconds(),300.);
+        field->setFormationDelaySeconds(.4);field->form();QTest::qWait(40);
+        QCOMPARE(field->dissolve(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        QTest::qWait(500);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+    }
+    void particleDelayKeepsNativeFlow() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("Native delay images require GPU rendering");
+        window.setColor(Qt::black);
+        createView("DsParticleTextTemplate","({active:false,particleCount:400000,formationDelaySeconds:0.8,formationSeconds:0.2,colors:['red'],textColor:'white',solidFillStart:0,solidFillEnd:0})");
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","WAIT"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        view->setProperty("active",true);QTest::qWait(100);const auto first=window.grabWindow();
+        QTest::qWait(100);const auto second=window.grabWindow();QVERIFY(first!=second);
+        QVERIFY(field->setupStatistics()["waiting"].toBool());QCOMPARE(field->recruitedParticleCount(),0);
+        auto whitePixels=[](const QImage &image){int count=0;for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x)
+            if(image.pixelColor(x,y).green()>16)++count;return count;};
+        QCOMPARE(whitePixels(second),0);
+        view->setProperty("paused",true);QTest::qWait(60);const auto frozen=window.grabWindow();
+        QTest::qWait(120);QCOMPARE(window.grabWindow(),frozen);
+        view->setProperty("paused",false);QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1500);
+        QTest::qWait(40);const auto formed=window.grabWindow();QVERIFY(whitePixels(formed)>100);
+        field->form();QTest::qWait(80);QCOMPARE(whitePixels(window.grabWindow()),0);
+        QCOMPARE(evaluate("view.beginExit()").toNumber(),0.);QCOMPARE(field->phase(),DsShaderParticleField::Flow);
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if (!dir.isEmpty()) {
+            QVERIFY(QDir().mkpath(dir));
+            QVERIFY(second.save(dir+"/delay-native-flow.png"));QVERIFY(formed.save(dir+"/delay-formed.png"));
+        }
+    }
+    void particleTemplateFormationDelay() {
+        createView("DsParticleTextTemplate","({active:false,particleCount:100,formationDelaySeconds:0.4,formationSeconds:0.2,dissolveLeadSeconds:0.15})");
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","DELAY"}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        view->setProperty("active",true);QTest::qWait(80);
+        QVERIFY(field->setupStatistics()["waiting"].toBool());QCOMPARE(field->formationDelaySeconds(),.4);
+        QVERIFY(std::abs(view->property("minimumHoldSeconds").toReal()-.75)<.0001);
+        view->setProperty("formationDelaySeconds",.05);
+        QVERIFY(std::abs(view->property("minimumHoldSeconds").toReal()-.75)<.0001);
+        view->setProperty("paused",true);QTest::qWait(220);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        view->setProperty("playbackSuspended",true);view->setProperty("paused",false);
+        QTest::qWait(220);QVERIFY(field->setupStatistics()["waiting"].toBool());
+        view->setProperty("playbackSuspended",false);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1200);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text","NEXT DELAY"}}}});
+        QTest::qWait(15);QCOMPARE(field->setupStatistics()["activeDelaySeconds"].toReal(),.05);
+        QVERIFY(std::abs(view->property("minimumHoldSeconds").toReal()-.4)<.0001);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,700);
+    }
+    void particlePlaylistFormationDelay() {
+        createParticlePlaylistScene(true,1.0);QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        auto complete=std::make_shared<bool>(false);
+        connect(field,&DsShaderParticleField::phaseChanged,field,[field,complete]{if(field->phase()==DsShaderParticleField::Dissolving) {
+            const auto values=field->glyphCompletion();*complete=!values.empty() && std::all_of(values.begin(),values.end(),
+                [](const QVariant &v){return v.toReal()==1.;});}});
+        QTest::qWait(1150);QCOMPARE(view->property("index").toInt(),0);
+        QTRY_COMPARE_WITH_TIMEOUT(view->property("index").toInt(),1,1000);QVERIFY(*complete);
+        createParticlePlaylistScene(false,1.0);QTest::qWait(80);
+        field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QVERIFY(field->setupStatistics()["waiting"].toBool());evaluate("view.next()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("_transitioning").toBool(),500);
+        QCOMPARE(view->property("index").toInt(),1);
+    }
+    void particleSetupCacheReuse_data() {
+        QTest::addColumn<int>("count");QTest::newRow("400000")<<400000;QTest::newRow("1000000")<<1000000;
+    }
+    void particleSetupCacheReuse() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("Native setup requires GPU rendering");
+        QFETCH(int,count);window.resize(960,540);window.setColor(Qt::black);
+        const int fontId=QFontDatabase::addApplicationFont(QStringLiteral(":/qt/qml/Dsqt/Waffles/data/fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf"));
+        QVERIFY(fontId>=0);QFont font(QFontDatabase::applicationFontFamilies(fontId).first());font.setPixelSize(240);font.setWeight(QFont::Bold);
+        QJsonArray results;QImage coldImage;
+        for(int pass=0;pass<2;++pass) {
+            createView("DsShaderParticleField","({running:false,particleSize:3.4})");
+            auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);
+            view->setSize({1920,1080});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(.5);
+            field->setParticleCount(count);field->setFont(font);if(pass==0)field->clearSetupCaches();
+            QSignalSpy frames(&window,&QQuickWindow::frameSwapped);QElapsedTimer elapsed;elapsed.start();
+            field->setText("FLOW CACHE");field->form();
+            QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+            QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),15000);
+            const auto stats=field->setupStatistics();
+            results.append(QJsonObject{{"kind",pass?"warm":"cold"},{"entryMs",double(elapsed.elapsed())},{"stages",QJsonObject::fromVariantMap(stats)}});
+            qInfo()<<"Setup cache"<<count<<(pass?"warm":"cold")<<stats;
+            QCOMPARE(stats["seedCacheHit"].toBool(),pass==1);
+            QCOMPARE(stats["layoutMisses"].toInt(),pass?0:1);
+            if(pass==1){QVERIFY(stats["destinationHits"].toInt()>0);QCOMPARE(stats["destinationMisses"].toInt(),0);}
+            else {QCOMPARE(stats["generatedSeeds"].toInt(),count);QVERIFY(stats["destinationMisses"].toInt()>0);}
+            QVERIFY(stats["seedBytes"].toULongLong()<=16000000ULL);
+            QVERIFY(stats["layoutBytes"].toULongLong()<=64*1024*1024ULL);
+            QVERIFY(stats["destinationBytes"].toULongLong()<=16*1024*1024ULL);
+            const auto image=window.grabWindow();if(!pass)coldImage=image;else QCOMPARE(image,coldImage);
+            if(pass) {
+                field->restoreFlowState({{"elapsed",50.},{"motion",6.}});frames.clear();elapsed.restart();field->form();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                const auto replay=field->setupStatistics();QVERIFY(replay["geometryReused"].toBool());
+                QVERIFY(replay["seedCacheHit"].toBool());QCOMPARE(replay["generatedSeeds"].toInt(),0);
+                QCOMPARE(replay["pickupMotion"].toReal(),6.);QCOMPARE(replay["destinationMisses"].toInt(),0);
+                results.append(QJsonObject{{"kind","replay"},{"entryMs",double(elapsed.elapsed())},{"stages",QJsonObject::fromVariantMap(replay)}});
+                const int misses=replay["layoutMisses"].toInt();field->setParticleDensity(2);frames.clear();window.requestUpdate();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                auto changed=field->setupStatistics();QCOMPARE(changed["layoutMisses"].toInt(),misses);
+                QVERIFY(changed["destinationMisses"].toInt()>0);QVERIFY(changed["geometryReused"].toBool());
+                font.setPixelSize(220);field->setFont(font);frames.clear();window.requestUpdate();
+                QTRY_VERIFY_WITH_TIMEOUT(frames.count()>0,15000);
+            QTRY_VERIFY_WITH_TIMEOUT(!field->setupStatistics()["preparing"].toBool()
+                && field->setupStatistics()["appliedRevision"]==field->setupStatistics()["requestedRevision"],15000);
+                changed=field->setupStatistics();QCOMPARE(changed["layoutMisses"].toInt(),misses+1);
+                QVERIFY(changed["destinationMisses"].toInt()>0);
+            }
+        }
+        const QString dir=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        if (!dir.isEmpty()) {
+            QVERIFY(QDir().mkpath(dir));
+            QFile file(dir+QString("/setup-cache-%1.json").arg(count));QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(QJsonObject{{"count",count},{"passes",results}}).toJson());
+        }
+    }
+    void particleGlyphCacheInvalidation() {
+        createView("DsShaderParticleField","({running:false,particleCount:100})");
+        auto *field=qobject_cast<DsShaderParticleField *>(view.get());QVERIFY(field);field->clearSetupCaches();
+        QFont font=field->font();font.setPixelSize(32);field->setFont(font);field->setText("CACHE ENTRY");field->form();
+        const int first=field->setupStatistics()["layoutMisses"].toInt();QCOMPARE(first,1);
+        field->form();QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first);
+        view->setSize({700,500});QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first+1);
+        field->setTextColor(Qt::yellow);QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),first+2);
+        const int before=field->setupStatistics()["layoutMisses"].toInt();
+        QVERIFY(QMetaObject::invokeMethod(qGuiApp,"fontDatabaseChanged",Qt::DirectConnection));
+        QVERIFY(field->setupStatistics()["layoutMisses"].toInt()>before);
+        for(int i=0;i<40;++i)field->setText(QString("CACHE ENTRY %1").arg(i));
+        QVERIFY(field->setupStatistics()["layoutEntries"].toUInt()<=32);
+        const int end=field->setupStatistics()["layoutMisses"].toInt();field->setText("CACHE ENTRY 0");
+        QCOMPARE(field->setupStatistics()["layoutMisses"].toInt(),end+1);
+    }
+    void particleTextBorrowsExistingParticles_data() {
+        QTest::addColumn<int>("count");QTest::addColumn<QString>("message");
+        for(int count:{400000,1000000}) {
+            QTest::newRow(qPrintable(QString("short-%1").arg(count)))<<count<<QStringLiteral("FLOWING TEXT");
+            QTest::newRow(qPrintable(QString("wrapped-%1").arg(count)))<<count<<QStringLiteral("THE LETTERS BORROW FROM THE SAME FLOW");
+        }
+    }
+    void particleTextBorrowsExistingParticles() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Borrowed-field image verification requires the GPU renderer");
+        QFETCH(int,count);QFETCH(QString,message);window.setColor(Qt::black);
+        createView("DsParticleTextTemplate",
+            "({active:false,colors:['red'],backgroundColor:'black',particleSize:3.4,"
+            "formationSeconds:0.3,dissolveSeconds:0.4,dissolveLeadSeconds:0})");QVERIFY(view);
+        view->setProperty("particleCount",count);
+        view->setProperty("slide",QVariantMap{{"record",QVariantMap{{"particle_text",message}}}});
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        QElapsedTimer startup;startup.start();view->setProperty("active",true);
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,12000);
+        QTRY_COMPARE_WITH_TIMEOUT(field->recruitedParticleCount(),field->textParticleBudget(),12000);
+        const qint64 startupMs=startup.elapsed();const int budget=field->textParticleBudget();
+        const qreal meanDistance=field->meanRecruitmentDistance();
+        QVERIFY(budget>0 && budget<count/2);QCOMPARE(field->particleCount(),count);
+        view->setProperty("paused",true);QTest::qWait(60);
+        const auto held=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!held.isNull());
+        view->setProperty("brightness",0.);QTest::qWait(60);
+        const auto ink=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!ink.isNull());
+        view->setProperty("brightness",1.);
+        // Remove glyph targets at the frozen clock to get the original complete
+        // field. Its seed positions/RNG are identical to the text-mode field.
+        field->setText("");QTest::qWait(80);
+        const auto free=window.grabWindow().convertToFormat(QImage::Format_RGB32);QVERIFY(!free.isNull());
+        QCOMPARE(held.size(),free.size());
+        QRect inkBounds;int inkPixels=0,freePixels=0,gained=0,unchanged=0,clear=0;
+        for(int y=0;y<held.height();++y)for(int x=0;x<held.width();++x) {
+            const auto h=held.pixel(x,y),i=ink.pixel(x,y),f=free.pixel(x,y);
+            if(qRed(i)>8) inkBounds=inkBounds.united(QRect(x,y,1,1));
+            if(qRed(i)>240 && qGreen(i)>240)++inkPixels;
+            if(qRed(i)==0 && qGreen(i)==0 && qBlue(i)==0) {
+                ++clear;
+                if(qRed(h)>32 && qRed(h)>qGreen(h)+16)++freePixels;
+                if(qRed(h)>qRed(f)+2)++gained;
+                if(h==f)++unchanged;
+            }
+        }
+        const auto farBounds=inkBounds.adjusted(-40,-40,40,40);
+        int far=0,farUnchanged=0;
+        for(int y=0;y<held.height();++y)for(int x=0;x<held.width();++x)if(!farBounds.contains(x,y)) {
+            ++far;if(held.pixel(x,y)==free.pixel(x,y))++farUnchanged;
+        }
+        const QString output=localDiagnosticOutput("DSQT_FLOW_VISUAL_DIR");
+        const QString tag=QString::fromLatin1(QTest::currentDataTag());
+        if(!output.isEmpty()) {
+            QVERIFY(QDir().mkpath(output));
+            QVERIFY(held.save(output+"/"+tag+"-held.png"));QVERIFY(free.save(output+"/"+tag+"-original-field.png"));
+            QVERIFY(ink.save(output+"/"+tag+"-ink.png"));
+            QFile metrics(output+"/"+tag+"-metrics.json");QVERIFY(metrics.open(QIODevice::WriteOnly));
+            metrics.write(QJsonDocument(QJsonObject{{"count",count},{"budget",budget},{"startupMs",double(startupMs)},
+                {"meanRecruitmentDistance",meanDistance},{"inkPixels",inkPixels},{"flowPixelsOutsideInk",freePixels},{"clearPixels",clear},
+                {"unchangedOutsideInk",unchanged},{"gainedOutsideInk",gained},{"farPixels",far},
+                {"farUnchanged",farUnchanged},{"backend",int(window.rendererInterface()->graphicsApi())}}).toJson());
+        }
+        QVERIFY(inkPixels>500);QVERIFY(freePixels>500);
+        QVERIFY2(gained<=std::max(8,clear/100000),"Unrecruited particles must not gain a second cloud or change appearance");
+        QVERIFY2(unchanged>clear*.85,"Most of the original flow must remain pixel-identical outside the text");
+        // Removed seeds keep advecting in the full-field reference, so their
+        // absence can move beyond the glyph bounds. Measure locality at pickup.
+        QVERIFY2(meanDistance<field->height()*.25,"Borrowing should favour particles close to the lettering");
+        field->setText(message);QTRY_COMPARE(field->recruitedParticleCount(),budget);
+        const auto frozen=field->flowState();QTest::qWait(80);QCOMPARE(field->flowState(),frozen);
+        view->setProperty("paused",false);QTest::qWait(100);
+        const auto moving=window.grabWindow();QTest::qWait(180);
+        QVERIFY2(window.grabWindow()!=moving,"Unrecruited particles must keep moving while letters hold");
+        QSignalSpy frames(&window,&QQuickWindow::frameSwapped);QTest::qWait(700);QVERIFY(frames.count()>0);
+        if(!output.isEmpty()) {
+            QFile fps(output+"/"+tag+"-hold-fps.json");QVERIFY(fps.open(QIODevice::WriteOnly));
+            fps.write(QJsonDocument(QJsonObject{{"frames",frames.count()},{"intervalMs",700}}).toJson());
+        }
+        evaluate("view.beginExit()");QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,3000);
+        QCOMPARE(field->recruitedParticleCount(),0);
+        view->setProperty("paused",true);field->setRunning(false);QTest::qWait(60);
+        const auto released=window.grabWindow();field->setText("");QTest::qWait(60);
+        QCOMPARE(window.grabWindow(),released);
+    }
+
+    void particleTextSharesBackgroundDefaults() {
+        createView("DsParticleBackground","({})");QVERIFY(view);
+        QVariantMap settings;
+        for(const char *name:{"backgroundColor","colors","particleCount","particleSize","flowSpeed","brightness","colorTransitionSeconds","depthStrength","swarmScale"})settings[name]=view->property(name);
+        createView("DsParticleTextTemplate","({active:false})");QVERIFY(view);
+        for(auto it=settings.cbegin();it!=settings.cend();++it)QCOMPARE(view->property(it.key().toUtf8()),it.value());
+        QVERIFY(qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField")));
+        QVERIFY(evaluate("view.layer.enabled && view.layer.smooth").toBool());
+    }
+    void shaderTextHardwareMorph() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_TEXT_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_TEXT_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_TEXT_DIR");
+        if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("GPU particle-text visual comparison is run separately");
+        QVERIFY(QDir().mkpath(dir));window.resize(1280,720);window.setColor(Qt::black);
+        createView("DsParticleBackground","({particleCount:400000,particleSize:3.4,depthStrength:1.35,colors:['white']})");QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+        auto *background=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(background);
+        background->setRunning(false);
+        background->restoreFlowState({{"elapsed",37.0},{"motion",4.44}});QTest::qWait(100);
+        const auto initial=window.grabWindow();QVERIFY(!initial.isNull());QVERIFY(initial.save(dir+"/background.png"));
+        const auto backgroundState=background->flowState();
+        createView("DsParticleTextTemplate",
+            "({active:false,slide:{record:{particle_text:'PARTICLE TEXT'}},particleCount:400000,particleSize:3.4,"
+            "depthStrength:1.35,colors:['white'],formationSeconds:4})");QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        field->restoreFlowState(backgroundState);
+        QTest::qWait(100);const auto flow=window.grabWindow();QVERIFY(flow.save(dir+"/text-flow.png"));
+        QCOMPARE(flow,initial);
+        view->setProperty("active",true);
+        QJsonArray frames;
+        for(int i=0;i<4;++i) {
+            QTest::qWait(850);
+            const auto image=window.grabWindow();QVERIFY(!image.isNull());
+            QVERIFY(image.save(dir+QString("/text-forming-%1.png").arg(i+1)));
+            frames.append(QJsonObject{{"sample",i+1},{"progress",QJsonArray::fromVariantList(field->glyphCompletion())},
+                                     {"solidOpacity",QJsonArray::fromVariantList(field->glyphOpacity())}});
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Formed,1800);
+        const auto formed=window.grabWindow();QVERIFY(formed.save(dir+"/text-formed.png"));
+        QVERIFY(formed!=flow);
+        field->setRunning(false);QTest::qWait(60);const auto still=window.grabWindow();
+        QTest::qWait(100);QCOMPARE(window.grabWindow(),still);
+        field->setRunning(true);evaluate("view.beginExit()");QTest::qWait(400);
+        QVERIFY(window.grabWindow().save(dir+"/text-dissolving.png"));
+        QTRY_COMPARE_WITH_TIMEOUT(field->phase(),DsShaderParticleField::Flow,1800);
+        field->setParticleCount(1000000);QCOMPARE(field->particleCount(),1000000);
+        QTest::qWait(150);QVERIFY(window.grabWindow().save(dir+"/text-million-particles.png"));
+        QFile output(dir+"/morph-metrics.json");QVERIFY(output.open(QIODevice::WriteOnly));
+        output.write(QJsonDocument(QJsonObject{{"matchingInitialPixels",flow==initial},{"samples",frames},
+            {"physicalWidth",flow.width()},{"physicalHeight",flow.height()},
+            {"backend",int(window.rendererInterface()->graphicsApi())}}).toJson());
+        window.resize(640,480);
+    }
+
+
+    void particleFormationDeadline_data() {
+        QTest::addColumn<QString>("message");
+        QTest::newRow("short") << QStringLiteral("HELLO");
+        QTest::newRow("long-wrapped") << QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        QTest::newRow("shaping") << QString::fromUtf8("office e\u0301 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â±ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â­ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â¹Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§");
+    }
+    void particleFormationDeadline() {
+        if (isCiRun())
+            QSKIP("Wall-clock formation deadline is local-only; functional completion remains covered in CI");
+        QFETCH(QString,message);
+        createView("DsFluidParticleField","({particleCount:500,formationSeconds:0.6,dissolveSeconds:0.2})");
+        QVERIFY(view);
+        view->setProperty("text",message);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"form"));
+        QElapsedTimer clock;clock.start();
+        QTRY_VERIFY(!view->property("glyphCompletion").toList().isEmpty());
+        QTest::qWait(240);
+        const auto intermediate=view->property("glyphCompletion").toList();
+        bool unfinished=false;
+        for(const auto &value:intermediate)unfinished|=value.toReal()<1;
+        QVERIFY(unfinished);
+        QTRY_COMPARE_WITH_TIMEOUT(view->property("phase").toInt(),2,900);
+        QVERIFY2(clock.elapsed()<1000,"Formation exceeded the same fixed deadline budget");
+        for(const auto &value:view->property("glyphCompletion").toList())QCOMPARE(value.toReal(),1.0);
+        QVERIFY(view->property("simulationHealthy").toBool());
+    }
+    void particleOrderIsRandomAndPausePreservesProgress() {
+        createView("DsFluidParticleField","({particleCount:500,text:'ABCDEFGHIJKLMNOPQRSTUVWXYZ',formationSeconds:0.8})");
+        QVERIFY(view);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"form"));
+        QTest::qWait(350);
+        const auto first=view->property("glyphCompletion").toList();
+        bool outOfOrder=false;
+        for(int i=1;i<first.size();++i)outOfOrder|=first[i].toReal()>first[i-1].toReal()+0.02;
+        QVERIFY2(outOfOrder,"Letters must not always arrive in reading order");
+        view->setProperty("running",false);
+        const auto frozen=view->property("glyphCompletion").toList();
+        const auto elapsed=view->property("elapsedSeconds").toReal();
+        QTest::qWait(160);
+        QCOMPARE(view->property("glyphCompletion").toList(),frozen);
+        QCOMPARE(view->property("elapsedSeconds").toReal(),elapsed);
+        view->setSize({900,300});
+        QCOMPARE(view->property("glyphCompletion").toList(),frozen);
+        view->setProperty("running",true);
+        QVERIFY(QMetaObject::invokeMethod(view.get(),"form"));
+        QTest::qWait(350);
+        QVERIFY(view->property("glyphCompletion").toList()!=first);
+        view->setProperty("colors",QStringList{"#ff4000","#00aaff","invalid"});
+        QCOMPARE(view->property("colors").toStringList(),(QStringList{"#ff4000","#00aaff"}));
+        view->setProperty("colors",QStringList{});
+        QCOMPARE(view->property("colors").toStringList(),QStringList{"#ffffff"});
+        QVERIFY(view->property("simulationHealthy").toBool());
+    }
+    void particleTemplateIsOpaqueAndDissolvesBeforeEnd() {
+        createView("DsParticleTextTemplate",
+            "({slide:{record:{particle_text:'OPAQUE'}},particleCount:500,formationSeconds:0.2,"
+            "dissolveSeconds:0.2,dissolveLeadSeconds:0.2,backgroundColor:'#22000000'})");
+        QVERIFY(view);
+        auto background=visualChild(view.get(),"particleTextBackground");QVERIFY(background);
+        QCOMPARE(background->property("color").value<QColor>().alpha(),255);
+        QTRY_VERIFY(view->property("formed").toBool());
+        view->setProperty("paused",true);
+        view->setProperty("remainingSeconds",0.1);
+        auto field=visualChild(view.get(),"particleTextField");QVERIFY(field);
+        QCOMPARE(field->property("phase").toInt(),2);
+        view->setProperty("paused",false);
+        view->setProperty("remainingSeconds",0.09);
+        QTRY_COMPARE(field->property("phase").toInt(),3);
+        QTRY_COMPARE(field->property("phase").toInt(),0);
+    }
+    void particleNavigationKeepsOutgoingAndShowsIncomingImmediately() {
+        createParticlePlaylistScene();QVERIFY(view);
+        QTRY_VERIFY(evaluate("view._front.templateItem.formed").toBool());
+        QPointer<QObject> outgoing=evaluate("view._front.templateItem").toQObject();
+        QVERIFY(outgoing);
+        evaluate("view.next()");
+        QCOMPARE(view->property("index").toInt(),1);
+        QVERIFY(evaluate("view._back.templateItem.objectName === 'incomingPlainSlide' && view._back.opacity === 1").toBool());
+        QVERIFY(outgoing);
+        QVERIFY(view->property("_transitioning").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!outgoing,900);
+        QVERIFY(!view->property("_transitioning").toBool());
+        evaluate("view.next(); view.prev(); view.next()");
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("_transitioning").toBool(),1000);
+        QCOMPARE(evaluate("view.currentSlide.uid").toString(),"third");
+    }
+    void particleEarlyNavigationAndScheduledDissolve() {
+        createParticlePlaylistScene();QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));QVERIFY(field);
+        evaluate("view._front.templateItem.formationSeconds=0.8");
+        QTRY_VERIFY_WITH_TIMEOUT(field->glyphCompletion().value(0).toReal()>0,2500);
+        evaluate("view.next()");
+        QVERIFY(view->property("_transitioning").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!view->property("_transitioning").toBool(),900);
+        createParticlePlaylistScene(true);QVERIFY(view);
+        QTRY_VERIFY_WITH_TIMEOUT(evaluate("view._front.templateItem.remainingSeconds >= 0").toBool(),300);
+        QTRY_VERIFY_WITH_TIMEOUT(evaluate(
+            "view._front.templateItem.field && view._front.templateItem.field.phase === 3"
+        ).toBool(),950);
+        QTRY_COMPARE_WITH_TIMEOUT(view->property("index").toInt(),1,800);
+    }
+
+
+    void particleShortHoldReservesFormation() {
+        createParticlePlaylistScene(true);QVERIFY(view);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"particleTextField"));
+        QVERIFY(field);
+        auto releasedComplete=std::make_shared<bool>(false);
+        connect(field,&DsShaderParticleField::phaseChanged,field,[field,releasedComplete]{
+            if(field->phase()!=DsShaderParticleField::Dissolving)return;
+            const auto values=field->glyphCompletion();
+            *releasedComplete=!values.isEmpty() && std::all_of(values.begin(),values.end(),
+                [](const QVariant &value){return value.toReal()==1;});
+        });
+        evaluate("view._front.templateItem.formationSeconds=1.4; view._front.templateItem.dissolveLeadSeconds=0.4");
+        QTest::qWait(1150);
+        QCOMPARE(view->property("index").toInt(),0);
+        QTRY_COMPARE_WITH_TIMEOUT(view->property("index").toInt(),1,1200);
+        QVERIFY2(*releasedComplete,"Scheduled release must wait for every letter to finish");
+    }
+
+    void particleHardwareRendering() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
+        if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Hardware visual capture is run separately with DSQT_PARTICLE_VISUAL_DIR");
+        QDir().mkpath(dir);
+        window.resize(1280,720);
+        createView("DsParticleBackground","({particleCount:450000})");QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+        QElapsedTimer clock;clock.start();
+        QTest::qWait(8000);
+        const double elapsed=clock.elapsed()/1000.0;
+        const int swaps=frames.count();
+        const auto background=window.grabWindow();QVERIFY(!background.isNull());
+        QVERIFY(background.save(dir+"/background-white.png"));
+        auto difference = [](const QImage &a, const QImage &b) {
+            qint64 sum = 0;
+            if (a.size() != b.size()) return qint64(-1);
+            for (int y=0;y<a.height();++y) for (int x=0;x<a.width();++x) {
+                const auto ca=a.pixelColor(x,y), cb=b.pixelColor(x,y);
+                sum+=qAbs(ca.red()-cb.red())+qAbs(ca.green()-cb.green())+qAbs(ca.blue()-cb.blue());
+            }
+            return sum;
+        };
+        int visiblePixels=0;
+        for(int y=0;y<background.height();++y)for(int x=0;x<background.width();++x)
+            if(background.pixelColor(x,y).red()>10)++visiblePixels;
+        QVERIFY2(visiblePixels>5000,"Shader must render a visible particle cloud");
+        QTest::qWait(350);
+        const auto moved=window.grabWindow();
+        QVERIFY2(difference(background,moved)>20000,"Particle positions must change over time");
+        field->setFlowSpeed(0);
+        QTest::qWait(100); const auto whiteStill=window.grabWindow();
+        QTest::qWait(150); QCOMPARE(difference(whiteStill,window.grabWindow()),qint64(0));
+        view->setProperty("colors",QStringList{"#ff3030","#30ff30","#3030ff"});
+        view->setProperty("colorTransitionSeconds",.7);
+        QTest::qWait(100); const auto palette=window.grabWindow();
+        QVERIFY(palette.save(dir+"/background-palette.png"));
+        QTest::qWait(350); const auto transitioned=window.grabWindow();
+        QVERIFY(transitioned.save(dir+"/background-palette-transition.png"));
+        QVERIFY2(difference(palette,transitioned)>20000,"Colour transitions must continue with motion speed zero");
+        field->setRunning(false);
+        QTest::qWait(100); const auto paused=window.grabWindow();
+        QTest::qWait(150); QCOMPARE(difference(paused,window.grabWindow()),qint64(0));
+        view->setProperty("depthStrength",0);
+        QTest::qWait(100); const auto flat=window.grabWindow();
+        QVERIFY(flat.save(dir+"/background-orthographic.png"));
+        QVERIFY2(difference(paused,flat)>20000,"Depth control must change the rendered projection");
+        view->setProperty("depthStrength",1.35);
+        view->setProperty("swarmScale",.4);
+        QTest::qWait(100); const auto compact=window.grabWindow();
+        QVERIFY(compact.save(dir+"/background-compact.png"));
+        QVERIFY2(difference(paused,compact)>20000,"Current scale must change rendered flow structures");
+        view->setProperty("swarmScale",1.15);
+        view->setSize({2160,3840}); view->setScale(.1875);
+        QTest::qWait(100); QVERIFY(window.grabWindow().save(dir+"/background-portrait.png"));
+        field->setParticleCount(1000000);
+        QCOMPARE(field->particleCount(),1000000);
+        QTest::qWait(100); QVERIFY(window.grabWindow().save(dir+"/background-max-count.png"));
+        createView("DsParticleTextTemplate",
+            "({slide:{record:{particle_text:'Welcome to Downstream'}},particleCount:36000,"
+            "formationSeconds:2,dissolveSeconds:1.5})");QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+        QTest::qWait(600);
+        QVERIFY(window.grabWindow().save(dir+"/text-forming.png"));
+        QTRY_VERIFY_WITH_TIMEOUT(view->property("formed").toBool(),2800);
+        const auto formed=window.grabWindow();QVERIFY(formed.save(dir+"/text-formed.png"));
+        int filled=0;
+        for(int y=0;y<formed.height();++y)for(int x=0;x<formed.width();++x){
+            const auto c=formed.pixelColor(x,y);
+            if(c.red()>245&&c.green()>245&&c.blue()>245)++filled;
+        }
+        QVERIFY2(filled>10000 && filled<formed.width()*formed.height()/2,
+            "Completed glyphs must have bright interiors on a dark background");
+        QVERIFY(formed.pixelColor(0,0).lightness()<20);
+        evaluate("view.beginExit()");
+        QTest::qWait(700);
+        QVERIFY(window.grabWindow().save(dir+"/text-dissolving.png"));
+        QFile metrics(dir+"/hardware-metrics.json");
+        QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(QJsonObject{
+            {"captureSeconds",elapsed},{"frameSwaps",swaps},{"framesPerSecond",swaps/elapsed},
+            {"particleCount",450000},{"designWidth",3840},{"designHeight",2160},
+            {"physicalWidth",background.width()},{"physicalHeight",background.height()},{"visibleBackgroundPixels",visiblePixels},{"solidTextPixels",filled},{"backend",int(window.rendererInterface()->graphicsApi())}
+        }).toJson());
+        window.resize(640,480);
+    }
+
+
+
+    void particleLayerSampling_data() {
+        QTest::addColumn<bool>("smooth");
+        QTest::newRow("nearest") << false;
+        QTest::newRow("linear") << true;
+    }
+    void particleLayerSampling() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLASH_DIR; disabled in CI");
+        QFETCH(bool,smooth);
+        const QString output=localDiagnosticOutput("DSQT_FLASH_DIR");
+        if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Sampling diagnostics require hardware rendering and an output directory");
+        QVERIFY(QDir().mkpath(output));
+        window.resize(1280,720);
+        createView("DsParticleBackground",
+            "({particleCount:450000,particleSize:2.4,flowSpeed:0,depthStrength:2,colors:['#ffffff']})");
+        QVERIFY(view);
+        view->setSize({3840,2160}); view->setTransformOrigin(QQuickItem::TopLeft); view->setScale(1.0/3);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField")); QVERIFY(field);
+        QTRY_VERIFY(field->elapsedSeconds()>.05);
+        field->setRunning(false);
+        evaluate(QString("view.layer.smooth = %1").arg(smooth ? "true" : "false"));
+        QTest::qWait(100);
+        QImage previous;
+        QJsonArray samples;
+        double maximumChange=0,minimumMean=255,maximumMean=0;
+        int identical=0;
+        // The frozen image moves by exactly one physical pixel over 40 steps.
+        // This isolates sampling discontinuities from flow, colour and exposure changes.
+        for(int frame=0;frame<=40;++frame) {
+            view->setX(frame/40.0/window.devicePixelRatio());
+            QTest::qWait(15);
+            const auto image=window.grabWindow().convertToFormat(QImage::Format_RGB32);
+            QVERIFY(!image.isNull());
+            double total=0,delta=0; int count=0;
+            for(int y=8;y<image.height()-8;y+=2) {
+                const auto *row=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                const auto *old=previous.isNull() ? nullptr : reinterpret_cast<const QRgb *>(previous.constScanLine(y));
+                for(int x=8;x<image.width()-8;x+=2) {
+                    total+=qRed(row[x]); ++count;
+                    if(old) delta+=std::abs(qRed(row[x])-qRed(old[x]));
+                }
+            }
+            const double mean=total/count,change=delta/count;
+            minimumMean=std::min(minimumMean,mean); maximumMean=std::max(maximumMean,mean);
+            maximumChange=std::max(maximumChange,change);
+            identical+=frame>0 && image==previous;
+            samples.append(QJsonObject{{"frame",frame},{"physicalOffset",frame/40.0},
+                {"mean",mean},{"meanAbsoluteChangeFromPrevious",change}});
+            if(frame==0 || frame==20 || frame==40)
+                QVERIFY(image.save(output+QString("/sampling-%1-%2.png").arg(smooth?"linear":"nearest").arg(frame)));
+            previous=image;
+        }
+        QFile metrics(output+QString("/sampling-%1.json").arg(smooth?"linear":"nearest"));
+        QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(QJsonObject{{"smooth",smooth},{"frozen",!field->running()},
+            {"physicalWidth",previous.width()},{"physicalHeight",previous.height()},
+            {"identicalAdjacentFrames",identical},{"maximumAdjacentMeanAbsoluteChange",maximumChange},
+            {"minimumMean",minimumMean},{"maximumMean",maximumMean},{"samples",samples}}).toJson());
+        qInfo()<<"Frozen-layer sampling"<<(smooth?"linear":"nearest")<<"maximum adjacent change"<<maximumChange
+               <<"identical adjacent frames"<<identical;
+        if(smooth) {
+            QVERIFY2(identical<5,"Linear filtering must preserve gradual subpixel movement");
+            QVERIFY2(maximumChange<2.0,"Linear filtering must avoid large whole-field sampling steps");
+        } else {
+            QVERIFY2(identical>0,"The nearest-filter control must exercise discrete sampling steps");
+        }
+    }
+
+    void particleFrameStability_data() {
+        QTest::addColumn<bool>("isolated");
+        QTest::addColumn<bool>("coloured");
+        QTest::newRow("layer-on-white") << true << false;
+        QTest::newRow("layer-off-white") << false << false;
+        QTest::newRow("layer-on-colour") << true << true;
+        QTest::newRow("layer-off-colour") << false << true;
+    }
+    void particleFrameStability() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FLASH_DIR; disabled in CI");
+        QFETCH(bool,isolated); QFETCH(bool,coloured);
+        const QString output=localDiagnosticOutput("DSQT_FLASH_DIR");
+        if (output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Frame stability capture requires a hardware backend and output directory");
+        const QString requested=qEnvironmentVariable("QSG_RHI_BACKEND");
+        const auto expected=requested=="d3d12" ? QSGRendererInterface::Direct3D12 : QSGRendererInterface::Direct3D11;
+        QCOMPARE(window.rendererInterface()->graphicsApi(),expected);
+        const bool linearFiltering=qEnvironmentVariableIntValue("DSQT_FLASH_SMOOTH")!=0;
+        const QString name=QString::fromLatin1(QTest::currentDataTag());
+        const QString dir=output+"/"+name;
+        QVERIFY(QDir().mkpath(dir));
+        const int seconds=std::clamp(qEnvironmentVariableIntValue("DSQT_FLASH_SECONDS"),10,90);
+        const QString captureMode=qEnvironmentVariable("DSQT_FLASH_CAPTURE_MODE","rendered");
+        const bool presented=captureMode=="desktop";
+        window.setTitle(QString("Particle diagnostic | %1 | %2 | %3 | %4").arg(requested,name,captureMode,
+            linearFiltering ? "LINEAR" : "NEAREST"));
+        const int interval=presented ? 16 : 100;
+        const int sampleCount=seconds*1000/interval;
+        window.resize(1280,720);
+        if(presented) {
+            window.setFlag(Qt::WindowStaysOnTopHint,true);
+            window.show();
+            const QRect available=window.screen()->availableGeometry().adjusted(24,48,-24,-24);
+            const qreal fit=std::min({qreal(1),available.width()/1280.,available.height()/720.});
+            window.resize(qRound(1280*fit),qRound(720*fit));
+            window.setPosition(available.topLeft());
+            window.raise(); window.requestActivate();
+        }
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                id: scene
+                width: 3840; height: 2160
+                required property bool isolateParticles
+                required property bool linearFiltering
+                required property var palette
+                property alias menu: menu
+                DsParticleBackground {
+                    anchors.fill: parent
+                    particleCount: 450000; particleSize: 2.4; flowSpeed: 0.5
+                    depthStrength: 2; colors: scene.palette; colorTransitionSeconds: 8
+                    layer.enabled: scene.isolateParticles
+                    layer.smooth: scene.linearFiltering
+                }
+                DsQuickMenu {
+                    id: menu
+                    x: scene.width/2; y: scene.height/2; closeTimer: 0
+                    config: ({fontSize:16})
+                    model: [{iconText:"Content"},{iconText:"Whiteboard"},{iconText:"Forward"},
+                        {iconText:"Arrange"},{iconText:"Close Assets"},{iconText:"Gather"},
+                        {iconText:"Back"},{iconText:"Asset Browsing"},{iconText:"Ambient"}]
+                }
+                // Outside the particle layer: distinguish its loss from a whole-window loss.
+                Rectangle { width: 48; height: 48; color: Qt.rgba(0,1,0,1); z: 100 }
+            }
+        )",QUrl("qrc:/particle-frame-stability.qml"));
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({
+            {"isolateParticles",isolated},{"linearFiltering",linearFiltering},
+            {"palette",coloured ? QStringList{"#ffffff","#ff0000"} : QStringList{"#ffffff"}}
+        })));
+        QVERIFY2(view,qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        view->setTransformOrigin(QQuickItem::TopLeft); view->setScale(window.width()/3840.);
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));
+        QVERIFY(field); QTRY_VERIFY(field->elapsedSeconds()>.1);
+        QTest::qWait(400);
+        QTest::mouseMove(&window,QPoint(40,40));
+        if(captureMode=="observe") {
+            QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+            QElapsedTimer observation; observation.start();
+            QTest::qWait(seconds*1000);
+            QFile result(dir+"/metrics.json"); QVERIFY(result.open(QIODevice::WriteOnly));
+            result.write(QJsonDocument(QJsonObject{{"requestedBackend",requested},
+                {"actualBackend",int(window.rendererInterface()->graphicsApi())},
+                {"isolated",isolated},{"linearFiltering",linearFiltering},{"coloured",coloured},{"captureMode",captureMode},
+                {"seconds",observation.elapsed()/1000.},{"frameSwaps",frames.count()},
+                {"particleSeconds",field->elapsedSeconds()},{"noFrameReadbacks",true}}).toJson());
+            qInfo()<<"Observation without frame capture completed:"<<requested<<name;
+            return;
+        }
+        QElapsedTimer clock; clock.start();
+        qint64 lastFrame=0;
+        int swapped=0;
+        QList<double> frameIntervals;
+        // Queued frame callbacks must not outlive their captured local statistics.
+        QObject frameCollector;
+        auto connection=connect(&window,&QQuickWindow::frameSwapped,&frameCollector,[&] {
+            const qint64 now=clock.nsecsElapsed();
+            if(lastFrame) frameIntervals.append((now-lastFrame)/1.e6);
+            lastFrame=now; ++swapped;
+        });
+        QJsonArray samples;
+        QImage previous;
+        double previousMean=0;
+        std::array<double,48> previousTiles{};
+        int anomalies=0,blank=0,missingMarker=0,saved=0,pendingAfter=-1,identicalCaptures=0,inactiveSamples=0;
+        QSize physical;
+        for(int index=0;index<sampleCount;++index) {
+            const qint64 target=index*interval;
+            if(clock.elapsed()<target) QTest::qWait(int(target-clock.elapsed()));
+            else QTest::qWait(1);
+            if(index==10000/interval || index==20000/interval) evaluate("view.menu.openMenu(false)");
+            if(index==13000/interval) evaluate("view.menu.closeMenu()");
+            if(index>=20000/interval) evaluate(QString("view.menu.selection = 1 << %1").arg((index*interval/100)%9));
+            if(presented && !window.isActive()) {
+                // Never capture another application's foreground pixels.
+                ++inactiveSamples;
+                samples.append(QJsonObject{{"sample",index},{"wallMs",double(clock.elapsed())},
+                    {"captureSkipped",true},{"reason","diagnostic window inactive"}});
+                continue;
+            }
+            const qint64 captureStart=clock.nsecsElapsed();
+            // Screen capture observes the presented window without forcing a fresh Qt frame.
+            QImage captured;
+            if(captureMode=="desktop") {
+                // On Windows, window-DC captures can return cached/invalid swapchain pixels.
+                // Read only this client's desktop rectangle; never grab the full desktop.
+                const QPoint origin=window.mapToGlobal(QPoint(0,0))-window.screen()->geometry().topLeft();
+                captured=window.screen()->grabWindow(0,origin.x(),origin.y(),window.width(),window.height()).toImage();
+            }
+            else captured=window.grabWindow();
+            const auto image=captured.convertToFormat(QImage::Format_RGB32);
+            QVERIFY(!image.isNull()); physical=image.size();
+            const double captureMs=(clock.nsecsElapsed()-captureStart)/1.e6;
+            std::array<double,48> tiles{};
+            std::array<int,48> tileCounts{};
+            double red=0,green=0,blue=0,maximum=0;
+            int pixels=0,lit=0,white=0;
+            for(int y=32;y<image.height();y+=4) {
+                const auto *line=reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                for(int x=0;x<image.width();x+=4) {
+                    // Exclude the menu's screen area from field brightness statistics.
+                    if(std::abs(x-image.width()/2)<image.width()*.085
+                        && std::abs(y-image.height()/2)<image.height()*.15) continue;
+                    const QRgb c=line[x];
+                    const int r=qRed(c),g=qGreen(c),b=qBlue(c),m=std::max({r,g,b});
+                    red+=r; green+=g; blue+=b; maximum+=m; ++pixels;
+                    lit+=m>10; white+=r>240&&g>240&&b>240;
+                    const int tile=(y*6/image.height())*8+x*8/image.width();
+                    tiles[tile]+=m; ++tileCounts[tile];
+                }
+            }
+            const double mean=maximum/pixels;
+            identicalCaptures+=index>0 && image==previous;
+            int rising=0,falling=0,available=0;
+            for(int t=0;t<48;++t) if(tileCounts[t]) {
+                tiles[t]/=tileCounts[t]; ++available;
+                rising+=tiles[t]>previousTiles[t]*1.5+.2;
+                falling+=tiles[t]<previousTiles[t]*.65-.2;
+            }
+            const QColor marker=image.pixelColor(3,3);
+            const bool markerLost=marker.green()<200 || marker.red()>50 || marker.blue()>50;
+            const bool empty=mean<.015 || lit<5;
+            const bool jump=index>0 && std::abs(mean-previousMean)>.75
+                && (mean>previousMean*1.8 || mean<previousMean*.55)
+                && std::max(rising,falling)>available*2/3;
+            const bool suspicious=markerLost || empty || jump;
+            blank+=empty; missingMarker+=markerLost; anomalies+=suspicious;
+            QJsonArray tileMeans; for(double value:tiles) tileMeans.append(value);
+            samples.append(QJsonObject{{"sample",index},{"wallMs",double(clock.elapsed())},
+                {"particleSeconds",field->elapsedSeconds()},{"captureMs",captureMs},{"frameSwaps",swapped},
+                {"activeWindow",window.isActive()},{"exposedWindow",window.isExposed()},
+                {"meanMaxChannel",mean},{"meanRed",red/pixels},{"meanGreen",green/pixels},
+                {"meanBlue",blue/pixels},{"litSamples",lit},{"whiteSamples",white},
+                {"blank",empty},{"markerLost",markerLost},{"abruptGlobalChange",jump},{"tileMeans",tileMeans}});
+            if(pendingAfter>=0) {
+                QVERIFY(image.save(dir+QString("/event-%1-after.png").arg(pendingAfter,4,10,QChar('0'))));
+                pendingAfter=-1;
+            }
+            if(suspicious && saved<12) {
+                const QString prefix=dir+QString("/event-%1").arg(index,4,10,QChar('0'));
+                if(!previous.isNull()) QVERIFY(previous.save(prefix+"-before.png"));
+                QVERIFY(image.save(prefix+".png")); pendingAfter=index; ++saved;
+            }
+            if(index==0 || (index*interval)%8000==0 || index==sampleCount-1)
+                QVERIFY(image.save(dir+QString("/sample-%1.png").arg(index,4,10,QChar('0'))));
+            if(index%std::max(1,2000/interval)==0) {
+                QFile progress(dir+"/progress.json"); QVERIFY(progress.open(QIODevice::WriteOnly));
+                progress.write(QJsonDocument(QJsonObject{{"samples",index+1},{"anomalies",anomalies},
+                    {"blank",blank},{"markerLost",missingMarker}}).toJson());
+            }
+            previous=image; previousMean=mean; previousTiles=tiles;
+        }
+        disconnect(connection);
+        const double duration=clock.nsecsElapsed()/1.e9;
+        QJsonArray intervals; for(double interval:frameIntervals) intervals.append(interval);
+        QFile result(dir+"/metrics.json"); QVERIFY(result.open(QIODevice::WriteOnly));
+        result.write(QJsonDocument(QJsonObject{{"requestedBackend",requested},
+            {"actualBackend",int(window.rendererInterface()->graphicsApi())},{"isolated",isolated},{"linearFiltering",linearFiltering},
+            {"captureMode",captureMode},{"identicalCaptures",identicalCaptures},
+            {"inactiveCaptureSkips",inactiveSamples},
+            {"dynamicCapture",sampleCount-inactiveSamples-identicalCaptures>10},{"captureIntervalMs",interval},
+            {"coloured",coloured},{"particleCount",450000},{"seconds",duration},{"frameSwaps",swapped},
+            {"physicalWidth",physical.width()},{"physicalHeight",physical.height()},
+            {"anomalies",anomalies},{"blankCaptures",blank},{"markerLossCaptures",missingMarker},
+            {"samples",samples},{"frameCallbackIntervalsMs",intervals}}).toJson());
+        qInfo().noquote()<<QString("Frame capture %1 / %2: %3 samples, %4 flagged, %5 blank, %6 marker loss")
+            .arg(requested,name).arg(samples.size()).arg(anomalies).arg(blank).arg(missingMarker);
+        // A completed diagnostic is not an assertion that no presentation flicker exists.
+        QCOMPARE(samples.size(),sampleCount);
+    }
+
+
+    void fitViewUsesReactiveWindowSettings() {
+        const QString mainPath=qEnvironmentVariable("DSQT_ECPRESENTER_MAIN");
+        if(mainPath.isEmpty() || qEnvironmentVariable("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("ECPresenter binding integration requires an explicit source and output directory");
+        QFile main(mainPath); QVERIFY(main.open(QIODevice::ReadOnly));
+        const auto lines=main.readAll().split('\n');
+        QByteArray bindings;
+        for(const auto &line:lines)
+            if(line.trimmed().startsWith("preferredWidth:") || line.trimmed().startsWith("preferredHeight:"))
+                bindings += line + '\n';
+        QVERIFY(bindings.contains("DsSettings.engine?.engine?.window?.width"));
+        QVERIFY(bindings.contains("DsSettings.engine?.engine?.window?.height"));
+        bindings.replace("DsSettings.engine?", "DsSettings.fit_view_window_test?");
+        QTemporaryFile file(qEnvironmentVariable("DSQT_MENU_PERF_DIR")+"/fit-view-settings-XXXXXX.toml");
+        QVERIFY(file.open());
+        QVERIFY(file.write("[engine.window]\nwidth=4800\nheight=1620\n")>0); file.flush();
+        auto &manager=dsqt::Settings::instance();
+        const auto previousPaths=manager.searchPaths();
+        const auto restoreSettings=qScopeGuard([&manager,previousPaths] {
+            dsqt::Settings::forget("fit_view_window_test"); manager.setSearchPaths(previousPaths);
+        });
+        manager.setSearchPaths({qEnvironmentVariable("DSQT_MENU_PERF_DIR")});
+        dsqt::Settings::add("fit_view_window_test",file.fileName());
+        auto *settings=manager.settingsFile("fit_view_window_test"); QVERIFY(settings);
+        QVERIFY(!settings->resolvedFilePaths().isEmpty());
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport Dsqt.Core\nDsFitView { width: 1200; height: 800;"+bindings+"}",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create())); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        QCOMPARE(view->property("preferredWidth").toReal(),4800.0);
+        QCOMPARE(view->property("preferredHeight").toReal(),1620.0);
+        auto *canvas=view->childItems().first();
+        QCOMPARE(canvas->width(),4800.0); QCOMPARE(canvas->height(),1620.0);
+        QCOMPARE(canvas->scale(),0.25);
+        QVERIFY(file.resize(0)); QVERIFY(file.seek(0));
+        QVERIFY(file.write("[engine.window]\nwidth=1920\nheight=1080\n")>0); file.flush(); settings->reload();
+        QTRY_COMPARE(view->property("preferredWidth").toReal(),1920.0);
+        QTRY_COMPARE(view->property("preferredHeight").toReal(),1080.0);
+        QTRY_COMPARE(canvas->width(),1920.0); QTRY_COMPARE(canvas->height(),1080.0);
+        QTRY_COMPARE(canvas->scale(),0.625);
+        view->setWidth(960); view->setHeight(540); QTRY_COMPARE(canvas->scale(),0.5);
+        view.reset();
+    }
+
+
+    void particleBatchBoundaryRendering() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Batch geometry requires hardware rendering");
+        const QString output=localDiagnosticOutput("DSQT_MENU_PERF_DIR");
+        if(output.isEmpty()) QSKIP("Boundary captures require an explicit output directory");
+        for(int count:{7999,8000,8001,15999,16000,16001,1000000}) {
+            createView("DsShaderParticleField",QString("({running:false,particleCount:%1,particleSize:2.4})").arg(count));
+            QVERIFY(view); QTest::qWait(150);
+            const auto image=window.grabWindow(); QVERIFY(!image.isNull());
+            int lit=0;
+            for(int y=0;y<image.height();y+=4)
+                for(int x=0;x<image.width();x+=4)
+                    if(image.pixelColor(x,y).red()>10) ++lit;
+            QVERIFY2(lit>50,"Batch boundary must retain a populated particle field");
+            QVERIFY(image.save(output+QString("/boundary-%1.png").arg(count)));
+        }
+    }
+
+
+    void particleLayerTargetSizing() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
+        if(localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Texture-size diagnostics require an explicit output directory");
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Layer texture measurements require hardware rendering");
+        createView("DsParticleBackground","({particleCount:100})"); QVERIFY(view);
+        view->setSize({3840,2160}); view->setScale(1.0/3); view->setTransformOrigin(QQuickItem::TopLeft);
+        auto *field=visualChild(view.get(),"shaderParticleField"); QVERIFY(field); field->setProperty("running",false);
+        QJsonArray results;
+        for(int requested:{0,1280,1920,3840}) {
+            std::atomic<int> width{0},height{0};
+            auto *background=view.get();
+            QObject observer;
+            const auto connection=connect(&window,&QQuickWindow::afterRendering,&observer,[&] {
+                if(auto *provider=background->textureProvider())
+                    if(auto *texture=provider->texture()) {
+                        const auto size=texture->textureSize(); width.store(size.width()); height.store(size.height());
+                    }
+            },Qt::DirectConnection);
+            evaluate(QString("view.layer.textureSize=Qt.size(%1,%2)").arg(requested).arg(requested*9/16));
+            window.update(); QTest::qWait(200);
+            const auto image=window.grabWindow();
+            disconnect(connection);
+            // Synchronize with any in-flight direct callback before its captured state leaves scope.
+            window.grabWindow();
+            QVERIFY(!image.isNull()); QVERIFY(width.load()>0); QVERIFY(height.load()>0);
+            results.append(QJsonObject{{"requestedWidth",requested},{"actualWidth",width.load()},
+                {"actualHeight",height.load()},{"devicePixelRatio",window.devicePixelRatio()}});
+        }
+        QFile output(localDiagnosticOutput("DSQT_MENU_PERF_DIR")+"/layer-target-sizes.json");
+        QVERIFY(output.open(QIODevice::WriteOnly)); output.write(QJsonDocument(results).toJson());
+    }
+
+
+    void particleLayerWindowSizingProposal_data() {
+        QTest::addColumn<bool>("production");
+        QTest::newRow("production") << true;
+        if(localDiagnosticsEnabled() && !qEnvironmentVariableIsEmpty("DSQT_LAYER_PROPOSAL")) QTest::newRow("proposal") << false;
+    }
+    void particleLayerWindowSizingProposal() {
+        QFETCH(bool,production);
+        QQmlComponent component(&engine);
+        if(production) component.loadFromModule("Dsqt.Waffles","DsParticleBackground");
+        else component.loadUrl(QUrl::fromLocalFile(qEnvironmentVariable("DSQT_LAYER_PROPOSAL")));
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({{"particleCount",100}})));
+        QVERIFY2(view,qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view",engine.newQObject(view.get()));
+        auto *field=visualChild(view.get(),"shaderParticleField"); QVERIFY(field); field->setProperty("running",false);
+        for(const auto &sizes: {QPair{QSize(1280,720),QSize(3840,2160)},
+                               QPair{QSize(1600,900),QSize(4800,1620)},
+                               QPair{QSize(900,1600),QSize(2160,3840)}}) {
+            window.resize(sizes.first); view->setSize(sizes.second);
+            const qreal scale=std::min(qreal(window.width())/view->width(),qreal(window.height())/view->height());
+            view->setTransformOrigin(QQuickItem::TopLeft); view->setScale(scale);
+            const QSize expected(qCeil(view->width()*scale*window.devicePixelRatio()),
+                                 qCeil(view->height()*scale*window.devicePixelRatio()));
+            QTRY_COMPARE(evaluate("view.layer.textureSize.width").toInt(),expected.width());
+            QTRY_COMPARE(evaluate("view.layer.textureSize.height").toInt(),expected.height());
+            QVERIFY(evaluate("view.layer.smooth").toBool());
+            QVERIFY(evaluate("view.layer.enabled").toBool());
+            if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software
+                    && !localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty()) {
+                QTest::qWait(100); const auto image=window.grabWindow(); QVERIFY(!image.isNull());
+                QVERIFY(image.save(localDiagnosticOutput("DSQT_MENU_PERF_DIR")+
+                    QString("/%1-%2x%3.png").arg(QTest::currentDataTag()).arg(sizes.second.width()).arg(sizes.second.height())));
+            }
+        }
+    }
+
+    void quickMenuParticlePerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_MENU_PERF_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_MENU_PERF_DIR; disabled in CI");
+        const QString output = localDiagnosticOutput("DSQT_MENU_PERF_DIR");
+        if (output.isEmpty() || window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
+            QSKIP("Menu measurements require a hardware backend and an output directory");
+        QVERIFY(QDir().mkpath(output));
+        const int outputWidth = qEnvironmentVariableIntValue("DSQT_PERF_OUTPUT_WIDTH");
+        window.resize(outputWidth > 0 ? QSize(qRound(outputWidth / window.devicePixelRatio()),
+                                             qRound(outputWidth * 9.0 / 16 / window.devicePixelRatio())) : QSize(1280,720));
+        QQmlComponent component(&engine);
+        component.setData(menuFixture(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                id: scene
+                width: 3840; height: 2160
+                property alias particleCount: background.particleCount
+                property alias animated: background.animated
+                property bool isolateParticles: false
+                property string iconBase
+                DsParticleBackground { id: background; anchors.fill: parent; particleSize: 2.4; layer.enabled: scene.isolateParticles }
+                DsQuickMenu {
+                    id: menu; objectName: "benchmarkMenu"
+                    x: scene.width / 2; y: scene.height / 2
+                    closeTimer: 0
+                    config: ({fontSize:16, iconPath:scene.iconBase})
+                    model: [
+                        {iconText:"Content",icon:"content.svg"},
+                        {iconText:"Whiteboard",icon:"whiteboard.svg"},
+                        {iconText:"Forward",icon:"forward.svg"},
+                        {iconText:"Arrange",icon:"arrange.svg"},
+                        {iconText:"Close Assets",icon:"close_assets.svg"},
+                        {iconText:"Gather",icon:"gather.svg"},
+                        {iconText:"Back",icon:"back.svg"},
+                        {iconText:"Asset Browsing",icon:"asset_browsing.svg"},
+                        {iconText:"Ambient",icon:"ambient.svg"}
+                    ]
+                }
+            }
+        )"), QUrl("qrc:/quick-menu-performance.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({
+            {"iconBase",QStringLiteral("file:///data/images/waffles/quick_menu/")},
+            {"isolateParticles",qEnvironmentVariableIntValue("DSQT_MENU_PERF_LAYER")!=0}})));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        view->setTransformOrigin(QQuickItem::TopLeft);
+        view->setScale(std::min(window.width()/view->width(),window.height()/view->height()));
+        auto menu = visualChild(view.get(), "benchmarkMenu"); QVERIFY(menu);
+        auto *particle=visualChild(view.get(),"shaderParticleField"); QVERIFY(particle);
+        engine.globalObject().setProperty("perfBackground",engine.newQObject(particle->parentItem()));
+        if(qEnvironmentVariableIntValue("DSQT_MENU_PERF_NEAREST")!=0)
+            evaluate("perfBackground.layer.smooth = false");
+        const int layerWidth=qEnvironmentVariableIntValue("DSQT_PERF_LAYER_WIDTH");
+        if(layerWidth>0)
+            evaluate(QString("perfBackground.layer.textureSize = Qt.size(%1, %2)")
+                .arg(layerWidth).arg(qRound(layerWidth*9.0/16)));
+        const bool linearFiltering=evaluate("perfBackground.layer.smooth").toBool();
+        engine.globalObject().setProperty("view", engine.newQObject(view.get()));
+        engine.globalObject().setProperty("perfMenu", engine.newQObject(menu));
+        QTest::mouseMove(&window, QPoint(10, 10));
+        const QString revision = qEnvironmentVariable("DSQT_MENU_PERF_REVISION", "unknown");
+        const QSize physical = window.grabWindow().size();
+        const QSizeF scenePhysical=view->mapRectToScene(view->boundingRect()).size()*window.devicePixelRatio();
+        QVERIFY2(std::abs(scenePhysical.width()-physical.width())<=1.0
+            && std::abs(scenePhysical.height()-physical.height())<=1.0,
+            "The benchmark scene must fill the complete physical output window");
+        QJsonArray results;
+        auto distribution = [](QList<double> values) {
+            QJsonObject stats;
+            if (values.isEmpty()) return stats;
+            std::sort(values.begin(), values.end());
+            double total = 0;
+            for (double v : values) total += v;
+            stats["samples"] = values.size();
+            stats["meanMs"] = total / values.size();
+            stats["p50Ms"] = values[values.size() / 2];
+            stats["p95Ms"] = values[std::min(values.size() - 1, values.size() * 95 / 100)];
+            stats["maxMs"] = values.back();
+            return stats;
+        };
+        const int rounds=std::clamp(qEnvironmentVariableIntValue("DSQT_PERF_ROUNDS"),1,10);
+        for (int round = 0; round < rounds; ++round) {
+            // Alternate density order to reduce warm-up/thermal ordering bias.
+            const QList<int> counts = round % 2 ? QList<int>{1000000,450000} : QList<int>{450000,1000000};
+            for (int count : counts) {
+                view->setProperty("animated", count > 0);
+                view->setProperty("particleCount", std::max(100, count));
+                evaluate("perfMenu.closeMenu()");
+                QTest::qWait(800);
+                if(count>0 && round==0) {
+                    // These readbacks run outside the timed FPS phases.
+                    const auto before=window.grabWindow();
+                    QTest::qWait(150);
+                    const auto after=window.grabWindow();
+                    QVERIFY(!before.isNull()); QVERIFY(!after.isNull());
+                    QVERIFY2(before!=after,"The live field must continue moving at each tested particle count");
+                    QVERIFY(before.save(output+QString("/%1-live-%2-before.png").arg(revision).arg(count)));
+                    QVERIFY(after.save(output+QString("/%1-live-%2-after.png").arg(revision).arg(count)));
+                }
+                for (const QString phase : {QStringLiteral("closed"), QStringLiteral("opening"),
+                                             QStringLiteral("stationary"), QStringLiteral("highlight")}) {
+                    if (phase == "opening") evaluate("perfMenu.openMenu(false)");
+                    if (phase == "stationary") {
+                        QTRY_VERIFY(menu->property("fullyOpen").toBool());
+                        QTest::qWait(300);
+                    }
+                    QList<double> frameIntervals, heartbeatIntervals;
+                    QElapsedTimer elapsed; elapsed.start();
+                    qint64 lastFrame = 0, lastHeartbeat = 0;
+                    int frames = 0;
+                    // A phase-local context removes pending cross-thread deliveries before
+                    // captured phase-local statistics are destroyed.
+                    QObject frameCollector;
+                    auto frameConnection = connect(&window, &QQuickWindow::frameSwapped, &frameCollector, [&] {
+                        const qint64 now = elapsed.nsecsElapsed();
+                        if (lastFrame) frameIntervals.append((now - lastFrame) / 1.e6);
+                        lastFrame = now; ++frames;
+                    });
+                    QTimer heartbeat; heartbeat.setTimerType(Qt::PreciseTimer); heartbeat.setInterval(5);
+                    connect(&heartbeat, &QTimer::timeout, this, [&] {
+                        const qint64 now = elapsed.nsecsElapsed();
+                        if (lastHeartbeat) heartbeatIntervals.append((now - lastHeartbeat) / 1.e6);
+                        lastHeartbeat = now;
+                    });
+                    heartbeat.start();
+                    QTimer interaction;
+                    int highlight = 0;
+                    if (phase == "highlight") {
+                        interaction.setInterval(120);
+                        connect(&interaction, &QTimer::timeout, this, [&] {
+                            const double angle = (++highlight % 9 * 40.0 + 20.0 - 90.0) * 3.141592653589793 / 180;
+                            const QPointF local(menu->width()/2 + std::cos(angle)*177.5,
+                                                menu->height()/2 + std::sin(angle)*177.5);
+                            QTest::mouseMove(&window, menu->mapToScene(local).toPoint());
+                        });
+                        interaction.start();
+                    }
+                    const int duration = phase == "opening" ? 650 : 3000;
+                    // Force window frames for the zero-particle control too.
+                    QTimer repaint; repaint.setInterval(qEnvironmentVariableIntValue("DSQT_PERF_UNCAPPED") ? 0 : 16);
+                    connect(&repaint, &QTimer::timeout, &window, &QQuickWindow::update);
+                    if(qEnvironmentVariableIntValue("DSQT_PERF_UNCAPPED"))
+                        connect(&repaint,&QTimer::timeout,particle,[particle]{particle->update();});
+                    repaint.start();
+                    QTest::qWait(duration);
+                    const double seconds = elapsed.nsecsElapsed() / 1.e9;
+                    disconnect(frameConnection);
+                    interaction.stop(); heartbeat.stop(); repaint.stop();
+                    results.append(QJsonObject{{"round",round},{"particleCount",count},{"phase",phase},
+                        {"seconds",seconds},{"frames",frames},{"fps",frames/seconds},
+                        {"frameCallbackIntervals",distribution(frameIntervals)},
+                        {"guiHeartbeatIntervals",distribution(heartbeatIntervals)}});
+                    if (phase == "stationary" && round == 0) {
+                        const auto image = window.grabWindow(); QVERIFY(!image.isNull());
+                        QVERIFY(image.save(output + QString("/%1-%2-stationary.png").arg(revision).arg(count)));
+                    }
+                    if (phase == "highlight") QTest::mouseMove(&window, QPoint(10,10));
+                }
+            }
+        }
+        QFile metrics(output + "/" + revision + "-metrics.json");
+        QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(QJsonObject{{"revision",revision},
+            {"physicalWidth",physical.width()},{"physicalHeight",physical.height()},
+            {"designWidth",3840},{"designHeight",2160},{"devicePixelRatio",window.devicePixelRatio()},
+            {"sceneScale",view->scale()},{"scenePhysicalWidth",scenePhysical.width()},
+            {"scenePhysicalHeight",scenePhysical.height()},
+            {"isolatedParticles",view->property("isolateParticles").toBool()},
+            {"linearFiltering",linearFiltering},
+            {"requestedLayerWidth",layerWidth},{"rounds",rounds},
+            {"uncapped",qEnvironmentVariableIntValue("DSQT_PERF_UNCAPPED")!=0},
+            {"continuousParticleRedraw",qEnvironmentVariableIntValue("DSQT_PERF_UNCAPPED")!=0},
+            {"legacyMenu",!qEnvironmentVariable("DSQT_MENU_LEGACY_DIR").isEmpty()},
+            {"results",results}}).toJson());
+        window.resize(640,480);
+    }
+
+    void continuousParticleDensityBenchmarks() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
+        if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Density measurements require a hardware backend and an output directory");
+        QVERIFY(QDir().mkpath(dir));
+        window.resize(1280,720);
+        createView("DsParticleBackground","({particleCount:150000})");QVERIFY(view);
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QJsonArray results;
+        for(int count:{450000,1000000}) {
+            view->setProperty("particleCount",count);
+            QCOMPARE(field->particleCount(),count);
+            QTest::qWait(700);
+            const auto physical=window.grabWindow().size();
+            QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+            QElapsedTimer clock;clock.start();QTest::qWait(5000);
+            const double seconds=clock.elapsed()/1000.0;
+            results.append(QJsonObject{{"particleCount",count},{"frameSwaps",frames.count()},
+                {"seconds",seconds},{"physicalWidth",physical.width()},{"physicalHeight",physical.height()},{"framesPerSecond",frames.count()/seconds}});
+        }
+        QFile metrics(dir+"/density-benchmarks.json");QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(results).toJson());
+        window.resize(640,480);
+    }
+    void continuousParticleCoverage() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        const QString dir=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
+        if(dir.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Coverage checks require a hardware backend and an output directory");
+        QVERIFY(QDir().mkpath(dir));
+        createView("DsParticleBackground","({particleCount:450000})");QVERIFY(view);
+        QJsonArray results;
+        for(bool portrait:{false,true}) {
+            window.resize(portrait?QSize(720,1280):QSize(1280,720));
+            view->setSize(portrait?QSizeF(2160,3840):QSizeF(3840,2160));
+            view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(1.0/3);
+            for(int sample=0;sample<4;++sample) {
+                QTest::qWait(700);
+                const auto image=window.grabWindow();QVERIFY(!image.isNull());
+                int occupied=0;
+                for(int row=0;row<8;++row)for(int column=0;column<12;++column) {
+                    int specks=0;
+                    for(int y=row*image.height()/8;y<(row+1)*image.height()/8;y+=4)
+                        for(int x=column*image.width()/12;x<(column+1)*image.width()/12;x+=4)
+                            if(image.pixelColor(x,y).red()>10)++specks;
+                    if(specks>=4)++occupied;
+                }
+                const QString orientation=portrait?"portrait":"landscape";
+                QVERIFY(image.save(dir+QString("/coverage-%1-%2.png").arg(orientation).arg(sample)));
+                results.append(QJsonObject{{"orientation",orientation},{"sample",sample},
+                    {"occupiedTiles",occupied},{"totalTiles",96},{"physicalWidth",image.width()},{"physicalHeight",image.height()}});
+                QVERIFY2(occupied>=90,"Continuous particle field must populate at least 90 of 96 screen tiles");
+            }
+        }
+        QFile coverage(dir+"/coverage.json");QVERIFY(coverage.open(QIODevice::WriteOnly));
+        coverage.write(QJsonDocument(results).toJson());
+        window.resize(640,480);
+    }
+
+    void swarmParticlePreview_data() {
+        QTest::addColumn<bool>("coloured");
+        QTest::newRow("white") << false;
+        QTest::newRow("colour") << true;
+    }
+    void swarmParticlePreview() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_PARTICLE_VISUAL_DIR; disabled in CI");
+        QFETCH(bool,coloured);
+        const QString output=localDiagnosticOutput("DSQT_PARTICLE_VISUAL_DIR");
+        if(output.isEmpty()||window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Swarm animation capture requires a hardware backend and an output directory");
+        const QString name=coloured?"colour":"white";
+        const QString dir=output+"/preview-"+name;
+        QVERIFY(QDir().mkpath(dir));
+        window.resize(800,450);
+        createView("DsParticleBackground","({particleCount:450000})"); QVERIFY(view);
+        if(coloured) view->setProperty("colors",QStringList{"#ff9a5c","#71cdff","#c794ff"});
+        view->setSize({3840,2160});view->setTransformOrigin(QQuickItem::TopLeft);view->setScale(800.0/3840);
+        auto *field=qobject_cast<DsShaderParticleField *>(visualChild(view.get(),"shaderParticleField"));QVERIFY(field);
+        QTRY_VERIFY(field->elapsedSeconds() > .03);
+        const qreal started=field->elapsedSeconds();
+        QElapsedTimer clock;clock.start();
+        QJsonArray timing;
+        for(int frame=0;frame<160;++frame) {
+            const int wait=frame*100-int(clock.elapsed());
+            QTest::qWait(std::max(1,wait)); // Pump timers even when image saving misses the capture target.
+            const QString file=QString("frame-%1.png").arg(frame,3,10,QChar('0'));
+            const auto image=window.grabWindow();QVERIFY(!image.isNull());
+            QVERIFY(image.save(dir+"/"+file));
+            timing.append(QJsonObject{{"file",file},{"sceneMs",field->elapsedSeconds()*1000},
+                                      {"wallMs",double(clock.elapsed())}});
+        }
+        QVERIFY2(field->elapsedSeconds()-started>12.0,"Preview capture must advance the animation clock");
+        QFile metadata(dir+"/timing.json");QVERIFY(metadata.open(QIODevice::WriteOnly));
+        metadata.write(QJsonDocument(timing).toJson());
+        window.resize(640,480);
+    }
+
     void bundledWindowIcons_data() {
         QTest::addColumn<QString>("name");
         for (const QString &base : {"close", "collapse", "controller_collapse", "controller_expand", "fullscreen", "lock", "locked"})
@@ -2765,6 +6109,110 @@ private slots:
         QVERIFY(!QImage(path).isNull());
     }
 };
+
+#ifndef Q_MOC_RUN
+void PlaylistTest::particleMediaVideoAndMenuPerformance() {
+        if (!localDiagnosticsEnabled() || localDiagnosticOutput("DSQT_FIGMA_VISUAL_DIR").isEmpty())
+            QSKIP("Local diagnostic: set DSQT_RUN_LOCAL_DIAGNOSTICS=1 and DSQT_FIGMA_VISUAL_DIR; disabled in CI");
+        const auto output=localDiagnosticOutput("DSQT_FIGMA_VISUAL_DIR");
+        if(output.isEmpty() || window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("Opt-in hardware particle video verification");
+        QFile fixture(qEnvironmentVariable("DSQT_FIGMA_FIXTURES")); QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const auto media=QJsonDocument::fromJson(fixture.readAll()).object().value("video").toObject().toVariantMap();
+        window.resize(1280,720);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Core
+            import Dsqt.Waffles
+            Item {
+                required property var film
+                width:1280; height:720
+                DsParticleMedia { id: particles; objectName:"liveParticles"; anchors.fill:parent; media:parent.film; loop:true; volume:0 }
+                DsQuickMenu { id: menu; objectName:"videoMenu"; x:640; y:360; closeTimer:0
+                    config:({fontSize:16,iconPath:"file:///data/images/waffles/quick_menu/"})
+                    model:[{iconText:"Content",icon:"content.svg"},{iconText:"Whiteboard",icon:"whiteboard.svg"},
+                           {iconText:"Forward",icon:"forward.svg"},{iconText:"Back",icon:"back.svg"}]
+                }
+            }
+        )",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.createWithInitialProperties({{"film",media}}))); QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership); view->setParentItem(window.contentItem());
+        auto *source=visualChild(view.get(),"particleMediaSource"); QVERIFY(source);
+        QTRY_COMPARE_WITH_TIMEOUT(source->property("loadState").toString(),"ready",10000);
+        auto *player=qvariant_cast<QObject *>(source->property("videoItem")); QVERIFY(player);
+        QTRY_COMPARE(state(player),int(QMediaPlayer::PlayingState));
+        QTRY_VERIFY(player->property("position").toLongLong()>100);
+        auto *particles=visualChild(view.get(),"liveParticles"); QVERIFY(particles);
+        auto *field=visualChild(view.get(),"particleMediaField"); QVERIFY(field);
+        auto *menu=visualChild(view.get(),"videoMenu"); QVERIFY(menu);
+        engine.globalObject().setProperty("videoMenu",engine.newQObject(menu));
+        particles->setProperty("paused",true); QTRY_COMPARE(state(player),int(QMediaPlayer::PausedState));
+        const auto position=player->property("position").toLongLong(); QTest::qWait(150);
+        QCOMPARE(player->property("position").toLongLong(),position); QVERIFY(!field->property("running").toBool());
+        particles->setProperty("paused",false); QTRY_COMPARE(state(player),int(QMediaPlayer::PlayingState));
+        QTRY_VERIFY(player->property("position").toLongLong()>position);
+        QJsonArray results;
+        for(int count:{135000,1000000}) {
+            particles->setProperty("particleCount",count); QTest::qWait(700);
+            for(const auto phase:{QStringLiteral("closed"),QStringLiteral("opening"),QStringLiteral("highlight")}) {
+                if(phase=="closed") evaluate("videoMenu.closeMenu()");
+                if(phase=="opening") evaluate("videoMenu.openMenu(false)");
+                QTest::qWait(350); QSignalSpy frames(&window,&QQuickWindow::frameSwapped);
+                QElapsedTimer clock; clock.start();
+                for(int i=0;i<20;++i) {
+                    if(phase=="highlight") QTest::mouseMove(&window,QPoint(640+int(100*std::cos(i*.4)),360+int(100*std::sin(i*.4))));
+                    QTest::qWait(50);
+                }
+                const double fps=frames.count()*1000./clock.elapsed();
+                results.append(QJsonObject{{"count",count},{"phase",phase},{"fps",fps}});
+                QVERIFY2(fps>0,"Particle video must continue rendering with the quick menu");
+            }
+            evaluate("videoMenu.closeMenu()"); QTest::qWait(300);
+            QVERIFY(window.grabWindow().save(output+QString("/video-%1.png").arg(count)));
+        }
+        QFile metrics(output+"/particle-video-performance.json"); QVERIFY(metrics.open(QIODevice::WriteOnly));
+        metrics.write(QJsonDocument(results).toJson());
+        particles->setProperty("playbackSuspended",true); QTRY_COMPARE(state(player),int(QMediaPlayer::PausedState));
+        QVERIFY(!field->property("running").toBool());
+        engine.globalObject().setProperty("videoMenu",QJSValue());
+    }
+
+void PlaylistTest::particleMediaTextureRendering() {
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)
+            QSKIP("GPU texture sampling requires the hardware verification run");
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            Item {
+                width:640; height:480
+                Rectangle { id: source; width:640; height:480; color:"#ff35aa" }
+                ShaderEffectSource { id: texture; anchors.fill:parent; sourceItem:source; hideSource:true; visible:false }
+                DsParticleMediaField { id: particles; objectName:"testParticleMedia"; anchors.fill:parent;
+                    sourceItem:texture; particleCount:20000; particleSize:2; video:true;
+                    formationSeconds:.05; flockStrength:0; Component.onCompleted:form() }
+            })",QUrl());
+        QVERIFY2(component.isReady(),qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));QVERIFY(view);
+        QQmlEngine::setObjectOwnership(view.get(),QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        auto *field=visualChild(view.get(),"testParticleMedia");QVERIFY(field);
+        QTest::qWait(250);
+        const auto pixels=window.grabWindow();QVERIFY(!pixels.isNull());
+        int coloured=0;
+        for(int y=0;y<pixels.height();++y)for(int x=0;x<pixels.width();++x)
+            if(pixels.pixelColor(x,y).red()>100 && pixels.pixelColor(x,y).blue()>60)++coloured;
+        QVERIFY2(coloured>1000,"Source image colours must be sampled by the GPU particle material");
+        field->setProperty("flockStrength",1.);
+        QTest::qWait(150);const auto moved=window.grabWindow();
+        QTest::qWait(180);QVERIFY(window.grabWindow()!=moved);
+        field->setProperty("running",false);QTest::qWait(60);const auto paused=window.grabWindow();
+        QTest::qWait(100);QCOMPARE(window.grabWindow(),paused);
+    }
+
+#endif
 
 QTEST_MAIN(PlaylistTest)
 #include "quicktest.moc"
