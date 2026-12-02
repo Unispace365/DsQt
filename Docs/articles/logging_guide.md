@@ -222,6 +222,38 @@ Started: 2026-03-20T10:30:00
 This includes the application name and version, the DsQt library version,
 the Qt runtime version, the process ID, and the start timestamp.
 
+## Log viewer
+
+The **Logs** menu of `DsAppBase` (press `E` to show the menu bar) opens a
+log viewer for three logs:
+
+| Menu item | Shortcut | File |
+|---|---|---|
+| Application | `C` | The application's own log file (see above). |
+| BridgeSync | `?` | `logs/bridgesync.log` in `engine.resource.location`. |
+| AppHost | `Ctrl+L, Ctrl+H` | The `appHost.logFile` setting in `engine.toml`, by default `%DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log`, where DsAppHost writes it. |
+
+The viewer keeps the last 200,000 lines of the file. With auto-scroll on
+(the default), it scrolls to the newest line whenever lines are added. It
+reads the file only while the window is open. It can:
+
+- select text with the mouse, also across lines (double-click selects a
+  line), copy it with `Ctrl+C` and select all shown lines with `Ctrl+A`;
+- search (`Ctrl+F`, ignoring case): only the lines containing the text are
+  shown, with every occurrence highlighted. `Enter`/`F3` highlights the next
+  of those lines, `Shift+Enter`/`Shift+F3` the previous one, and `Escape`
+  or the × button in the field clears the search;
+- filter by level: debug, info, warning, error. The level is read from the
+  line header of DsQt, BridgeSync (spdlog) and DsAppHost (log4net) logs; a
+  line without one, such as the rest of a multi-line message, takes the
+  level of the line above it;
+- wrap long lines (on by default), and open the file in its editor or show it in its folder.
+
+The window is a regular DsQt tool window: it stays above the application
+only, and reopens where it was. The viewer is `DsTextFileViewer` on top of
+the `DsTextFileModel` list model, which an application can also use for its
+own files.
+
 ## Adding logging to an existing project
 
 A starter `logging.ini` is included in `Examples/ClonerSource/settings/`.
