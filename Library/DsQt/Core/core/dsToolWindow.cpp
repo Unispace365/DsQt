@@ -179,6 +179,16 @@ DsQmlToolWindows::DsQmlToolWindows(QObject *parent)
     : QObject(parent)
 {}
 
+QFont DsQmlToolWindows::uiFont() const
+{
+    return QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+}
+
+QFont DsQmlToolWindows::fixedFont() const
+{
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+}
+
 void DsQmlToolWindows::track(QWindow *window, const QString &key)
 {
     if (!window)
