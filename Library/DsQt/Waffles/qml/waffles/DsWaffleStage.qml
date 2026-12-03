@@ -370,10 +370,8 @@ Item {
         createMenu();
     }
 
-    // Holder for the cumulative composite chain. Each slot is a stage-sized texture of
-    // everything beneath one participant. It must actually be in the render tree for its
-    // nested live ShaderEffectSources to keep updating, so it stays visible but sits at the
-    // very back, fully covered by the opaque background layer above it.
+    // Holder for the cumulative composite chain. Slots remain visible for live texture
+    // updates, but each slot suppresses its own direct rendering with zero opacity.
     Item {
         id: glassSlotHolder
         anchors.fill: wafflesRoot
@@ -381,7 +379,7 @@ Item {
 
     // --- Layer 0: background. Animated bg + consumer backdrop content via `backgroundContent`.
     // Replaces the previously-named `backdrop` Item; same role, captured as the bottom of every
-    // slot. Opaque base also occludes glassSlotHolder beneath it.
+    // slot. The background can be transparent because glass slots do not render directly.
     Item {
         id: background
         anchors.fill: wafflesRoot
@@ -666,6 +664,8 @@ Item {
         id: glassSlotComponent
         Item {
             id: slot
+            // ShaderEffectSource samples this root as fully opaque; hide only its scene copy.
+            opacity: 0
             property var baseLeaves: []
             property var lowerViewers: []
             anchors.fill: parent
