@@ -788,6 +788,32 @@ class PlaylistTest : public QObject {
         QTest::qWait(250);
     }
 
+    void createActivationStage() {
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import Dsqt.Waffles
+            DsWaffleStage {
+                width: 640; height: 480; glassEnabled: false
+                launcher: Component {
+                    Item {
+                        required property var stage
+                        property var model
+                        property bool shown: false
+                        visible: shown
+                        width: 120; height: 80
+                    }
+                }
+            }
+        )", QUrl());
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        view.reset(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(view, qPrintable(component.errorString()));
+        QQmlEngine::setObjectOwnership(view.get(), QQmlEngine::CppOwnership);
+        view->setParentItem(window.contentItem());
+        engine.globalObject().setProperty("view", engine.newQObject(view.get()));
+    }
+
     void clickAt(const QPoint &position, bool touch) {
         if (touch) {
             auto sequence = QTest::touchEvent(&window, touchDevice, false);
@@ -2959,6 +2985,99 @@ private slots:
         wheelAt(margin);
         QCOMPARE(view->property("underneath").toInt(),0);
         QCOMPARE(view->property("underneathWheels").toInt(),0);
+    }
+
+    void stageActivationDefaults() {
+        createActivationStage(); QVERIFY(view);
+        QCOMPARE(view->property("activationAction").toString(), "launcher");
+        QCOMPARE(view->property("activationTapCount").toInt(), 2);
+        QVERIFY(view->property("launcherButtonVisible").toBool());
+    }
+
+    void stageActivationSettings() {
+        QTemporaryFile settingsFile(QDir::tempPath() + "/waffles-activation-XXXXXX.toml");
+        QVERIFY(settingsFile.open());
+        QVERIFY(settingsFile.write(R"(
+[waffles.activation]
+action = "quickmenu"
+tapCount = 3
+[waffles.launcher]
+buttonVisible = false
+)") > 0);
+        settingsFile.close();
+        dsqt::Settings::add("app_settings");
+        auto *settings = dsqt::Settings::instance().settingsFile("app_settings");
+        QVERIFY(settings);
+        struct RestoreSettings {
+            dsqt::SettingsFile *settings;
+            QStringList files;
+            QStringList paths;
+            ~RestoreSettings() {
+                settings->setExtraFiles(files);
+                dsqt::Settings::instance().setSearchPaths(paths);
+                settings->reload();
+            }
+        } restore{settings, settings->extraFiles(), dsqt::Settings::instance().searchPaths()};
+        dsqt::Settings::instance().setSearchPaths({QCoreApplication::applicationDirPath()});
+        settings->setExtraFiles({settingsFile.fileName()});
+        settings->reload();
+        createActivationStage(); QVERIFY(view);
+        QCOMPARE(view->property("activationAction").toString(), "quickmenu");
+        QCOMPARE(view->property("activationTapCount").toInt(), 3);
+        QVERIFY(!view->property("launcherButtonVisible").toBool());
+        // Instance properties retain the usual precedence over configured defaults.
+        view->setProperty("activationAction", "none");
+        view->setProperty("activationTapCount", 1);
+        view->setProperty("launcherButtonVisible", true);
+        QCOMPARE(view->property("activationAction").toString(), "none");
+        QCOMPARE(view->property("activationTapCount").toInt(), 1);
+        QVERIFY(view->property("launcherButtonVisible").toBool());
+    }
+
+    void stageActivationGestures_data() {
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<bool>("touch");
+        for (const QString &action : {QString("launcher"), QString("quickmenu"), QString("none")})
+            for (int count : {1, 2, 3})
+                for (bool touch : {false, true})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(action).arg(count)
+                        .arg(touch ? "touch" : "mouse"))) << action << count << touch;
+    }
+    void stageActivationGestures() {
+        QFETCH(QString, action); QFETCH(int, count); QFETCH(bool, touch);
+        createActivationStage(); QVERIFY(view);
+        view->setProperty("activationAction", action);
+        view->setProperty("activationTapCount", count);
+        view->setProperty("launcherButtonVisible", false);
+        QSignalSpy quickMenu(view.get(), SIGNAL(quickMenuRequested(QPointF)));
+        QVERIFY(quickMenu.isValid());
+        auto *launcher = view->property("activeLauncher").value<QObject *>(); QVERIFY(launcher);
+        const QPoint position(520, 340);
+        for (int tap = 1; tap <= count; ++tap) {
+            if (touch) clickAt(position, true);
+            else QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, position, 20);
+            QCoreApplication::processEvents();
+            QCOMPARE(launcher->property("shown").toBool(), action == "launcher" && tap == count);
+            QCOMPARE(quickMenu.count(), action == "quickmenu" && tap == count ? 1 : 0);
+        }
+        if (action == "quickmenu")
+            QCOMPARE(quickMenu.at(0).at(0).toPointF(), QPointF(position));
+    }
+
+    void stageLauncherIconVisibility() {
+        createActivationStage(); QVERIFY(view);
+        auto *button = visualChild(view.get(), "launcherButton"); QVERIFY(button);
+        auto *launcher = view->property("activeLauncher").value<QObject *>(); QVERIFY(launcher);
+        QTRY_VERIFY(button->isVisible());
+        view->setProperty("launcherButtonVisible", false);
+        QTRY_VERIFY(!button->isVisible());
+        view->setProperty("launcherButtonVisible", true);
+        QTRY_VERIFY(button->isVisible());
+        launcher->setProperty("shown", true);
+        QTRY_VERIFY(!button->isVisible());
+        launcher->setProperty("shown", false);
+        QTRY_VERIFY(button->isVisible());
     }
 
     void customMenuSurvivesHostReattachment() {
