@@ -233,7 +233,10 @@ Item {
     property bool menuShown: false
     // Show a small floating button on the stage to summon the launcher when it has been
     // hidden via its close button. Apps that don't want it can set this to false.
-    property bool launcherButtonVisible: true
+    property bool launcherButtonVisible: appSettings.getBool("launcher.buttonVisible", true)
+    property string activationAction: appSettings.getString("activation.action", "launcher")
+    property int activationTapCount: Math.max(1, appSettings.getInt("activation.tapCount", 2))
+    signal quickMenuRequested(point position)
     property url launcherButtonIcon: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.svg"
 
     // Floating virtual keyboard (for text entry over non-launcher viewers, e.g. web). Toggled by
@@ -564,6 +567,7 @@ Item {
     // clash). Sits at the stage's bottom-left. Tap → re-show the launcher.
     Rectangle {
         id: launcherFab
+        objectName: "launcherButton"
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.leftMargin: 48
@@ -1463,14 +1467,20 @@ Item {
             // then never show). Skip selection changes for taps over the visible launcher.
             if (_private.launcher && _private.launcher.visible && _private.launcher.contains(_private.launcher.mapFromGlobal(point.globalPosition)))
                 return;
-            if (tapCount == 2 && _private.launcher) {
-                // Reposition centred on the tap point, and re-show if the launcher was hidden
-                // via its close button. The `shown` property is optional on the launcher type;
-                // launchers that don't expose it (e.g. DsTestLauncher) simply ignore the bump.
-                _private.launcher.x = Math.round(point.position.x - _private.launcher.width / 2);
-                _private.launcher.y = Math.round(point.position.y);
-                if ("shown" in _private.launcher)
-                    _private.launcher.shown = true;
+            if (tapCount === wafflesRoot.activationTapCount) {
+                switch (wafflesRoot.activationAction) {
+                case "launcher":
+                    if (_private.launcher) {
+                        _private.launcher.x = Math.round(point.position.x - _private.launcher.width / 2);
+                        _private.launcher.y = Math.round(point.position.y);
+                        if ("shown" in _private.launcher)
+                            _private.launcher.shown = true;
+                    }
+                    break;
+                case "quickmenu":
+                    wafflesRoot.quickMenuRequested(point.position);
+                    break;
+                }
             }
             wafflesRoot.selectViewer(wafflesRoot.viewerAt(point.globalPosition));
         }
