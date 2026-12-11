@@ -250,22 +250,23 @@ ApplicationWindow {
 
         property DsTextFileViewer appLogWindow: null
         onLogsApplicationTriggered: (isChecked) => {
-            if(appLogWindow === null) {
-                appLogWindow = appLog.createObject(window)
-                appLogWindow.closing.connect( () => { windowMenuBar.logsApplicationChecked = false } )
-            }
-            appLogWindow.file = ""
-            appLogWindow.file = Ds.env.logFile();
-            appLogWindow.visible = isChecked
+            appLogWindow = window.toggleLogWindow(appLogWindow, "appLog", "Application Log", Ds.env.logFile(), isChecked,
+                                                  (isVisible) => { windowMenuBar.logsApplicationChecked = isVisible })
         }
 
         property DsTextFileViewer bridgeSyncLogWindow: null
         onLogsBridgeSyncTriggered: (isChecked) => {
-            if(bridgeSyncLogWindow === null) {
-                bridgeSyncLogWindow = bridgeSyncLog.createObject(window)
-                bridgeSyncLogWindow.closing.connect( () => { windowMenuBar.logsBridgeSyncChecked = false } )
-            }
-            bridgeSyncLogWindow.visible = isChecked
+            let base = Ds.env.expand(engineProxy.getString("engine.resource.location", "%DOCUMENTS%/downstream"))
+            if (!base.endsWith("/")) base += "/"
+            bridgeSyncLogWindow = window.toggleLogWindow(bridgeSyncLogWindow, "bridgeSyncLog", "BridgeSync Log", base + "logs/bridgesync.log", isChecked,
+                                                         (isVisible) => { windowMenuBar.logsBridgeSyncChecked = isVisible })
+        }
+
+        property DsTextFileViewer appHostLogWindow: null
+        onLogsAppHostTriggered: (isChecked) => {
+            const file = Ds.env.expand(engineProxy.getString("appHost.logFile", "%DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log"))
+            appHostLogWindow = window.toggleLogWindow(appHostLogWindow, "appHostLog", "AppHost Log", file, isChecked,
+                                                      (isVisible) => { windowMenuBar.logsAppHostChecked = isVisible })
         }
 
         property var touchFilterDebugWindow: null
@@ -280,6 +281,7 @@ ApplicationWindow {
                                                                                            touchFilter: window.touchFilterForDebug
                                                                                        })
                 touchFilterDebugWindow.closing.connect(() => { windowMenuBar.touchFilterDebugChecked = false })
+                DsToolWindows.track(touchFilterDebugWindow, "touchFilterDebug")
             }
             touchFilterDebugWindow.visible = isChecked
             if (isChecked) touchFilterDebugWindow.raise()
@@ -311,36 +313,24 @@ ApplicationWindow {
         target: "engine"
     }
 
-    /// Application log viewer.
+    /// Log viewer, one window per log.
     Component {
-        id: appLog
-        DsTextFileViewer {
-            title: "Application Log (" + file + ")"
-            file: Ds.env.logFile()
-
-            //{
-            //    var id = engineProxy.getString("engine.project_path","application_dev")
-            //    var base = Ds.env.expand(engineProxy.getString("engine.logging.directory","%DOCUMENTS%/downstream/logs/"))
-            //    if(!base.endsWith("/")) base += "/"
-            //    var todayStr = Qt.formatDate(new Date(), "yyyy-MM-dd")
-            //    return base + id + "/" + id + "_" + todayStr + ".log.txt"
-            //}
-            onVisibleChanged: (isVisible) => { windowMenuBar.logsApplicationChecked = isVisible; }
-        }
+        id: logViewer
+        DsTextFileViewer {}
     }
 
-    /// BridgeSync log viewer.
-    Component {
-        id: bridgeSyncLog
-        DsTextFileViewer {
-            title: "BridgeSync Log"
-            file: {
-                var base = Ds.env.expand(engineProxy.getString("engine.resource.location", "%DOCUMENTS%/downstream"))
-                if(!base.endsWith("/")) base += "/"
-                return base + "/logs/bridgesync.log"
-            }
-            onVisibleChanged: (isVisible) => { windowMenuBar.logsBridgeSyncChecked = isVisible }
+    /// Shows or hides a log window, creating it on first use. Returns the window.
+    function toggleLogWindow(logWindow, key, title, file, isChecked, onVisibleChanged) {
+        if (logWindow === null) {
+            logWindow = logViewer.createObject(window, { title: title })
+            logWindow.visibleChanged.connect(() => onVisibleChanged(logWindow.visible))
+            DsToolWindows.track(logWindow, key)
         }
+        // Read the path each time: the setting may have changed.
+        logWindow.file = file
+        logWindow.visible = isChecked
+        if (isChecked) logWindow.raise()
+        return logWindow
     }
 
     /// Settings viewer — shows all registered SettingsFile instances as tabs.
@@ -355,5 +345,4 @@ ApplicationWindow {
     /// TouchFilter debug controls window component (loaded dynamically from Touch module)
     property Component touchFilterDebugComponent: null
 
-    /// TODO AppHost log viewer.
 }
