@@ -14,6 +14,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QStyleHints>
 #include <QSGRendererInterface>
 #include <QSGTextureProvider>
 #include <QSGTexture>
@@ -290,7 +291,7 @@ class PlaylistTest : public QObject {
                 viewerWidth: 300; viewerHeight: 200
                 minWidth: 50; minHeight: 50
                 selected: true; controlsIdleMs: 0
-                glassEnabled: false; pinchEnabled: true
+                glassEnabled: false
                 model: ({title: "Viewer", media: {type: "image", filepath: scene.asset}})
                 controls: [
                     DsControlSet {
@@ -2436,6 +2437,123 @@ private slots:
         QVERIFY(overlay->property("viewerWidth").toReal() > initial);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
+    void viewerDoubleTapTogglesFullscreen_data() {
+        QTest::addColumn<bool>("touch");
+        QTest::addColumn<bool>("lockedPdf");
+        QTest::addColumn<bool>("fitted");
+        QTest::newRow("unlocked-mouse") << false << false << false;
+        QTest::newRow("unlocked-touch") << true << false << false;
+        QTest::newRow("locked-pdf-mouse") << false << true << false;
+        QTest::newRow("locked-pdf-touch") << true << true << false;
+        QTest::newRow("fitted-mouse") << false << false << true;
+        QTest::newRow("fitted-touch") << true << false << true;
+    }
+    void viewerDoubleTapTogglesFullscreen() {
+        QFETCH(bool, touch);
+        QFETCH(bool, lockedPdf);
+        QFETCH(bool, fitted);
+        if (lockedPdf && !pdfAvailable) QSKIP(qPrintable(pdfUnavailableReason));
+        createIdleControlsScene(false, lockedPdf ? "pdf" : "image"); QVERIFY(view);
+        if (fitted) {
+            view->setSize(QSizeF(4800, 1620));
+            view->setTransformOrigin(QQuickItem::TopLeft);
+            view->setScale(window.width() / view->width());
+            view->setY((window.height() - view->height() * view->scale()) / 2);
+        }
+        auto viewer = visualChild(view.get(), "pdfViewer"); QVERIFY(viewer);
+        viewer->setProperty("contentLocked", lockedPdf);
+        const QRectF initial(viewer->position(), viewer->size());
+        const auto doubleTap = [&](const QPoint &position) {
+            if (touch && fitted) {
+                auto sequence = QTest::touchEvent(&window, touchDevice, false);
+                const auto tap = [&](int contact, const QPoint &point) {
+                    sequence.press(contact, point, &window).commit();
+                    QTest::qWait(30);
+                    sequence.move(contact, point + QPoint(4, 1), &window).commit();
+                    QTest::qWait(30);
+                    sequence.release(contact, point + QPoint(4, 1), &window).commit();
+                };
+                tap(0, position);
+                QTest::qWait(100);
+                tap(1, position + QPoint(7, 3));
+            } else if (touch) {
+                clickAt(position, true);
+                clickAt(position, true);
+            } else {
+                QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, position);
+            }
+        };
+        doubleTap(centerOf(viewer));
+        if (lockedPdf) {
+            QVERIFY(!viewer->property("fullscreen").toBool());
+            QCOMPARE(QRectF(viewer->position(), viewer->size()), initial);
+            return;
+        }
+        QTRY_VERIFY(viewer->property("fullscreen").toBool());
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+        doubleTap(centerOf(viewer));
+        QTRY_VERIFY(!viewer->property("fullscreen").toBool());
+        QTRY_COMPARE(QRectF(viewer->position(), viewer->size()), initial);
+        if (fitted) {
+            dragAt(centerOf(viewer), QPoint(35, 0), touch);
+            QVERIFY(viewer->x() > initial.x());
+        }
+    }
+
+    void webInputRequiresLock() {
+        QQmlComponent webModule(&engine);
+        webModule.setData("import QtQuick\nimport QtWebEngine\nItem {}", QUrl());
+        QTRY_VERIFY_WITH_TIMEOUT(webModule.status() != QQmlComponent::Loading, 10000);
+        if (webModule.errorString().contains("module \"QtWebEngine\" is not installed"))
+            QSKIP(qPrintable(webModule.errorString()));
+        QVERIFY2(webModule.isReady(), qPrintable(webModule.errorString()));
+
+        createView("DsWaffleStage", R"(({launcher:null,launcherButtonVisible:false,
+            glassEnabled:false,controlsIdleMs:0,viewerEnterAnimation:0}))");
+        QVERIFY(view);
+        engine.globalObject().setProperty("webAsset", QStringLiteral("data:text/html,") +
+            QString::fromLatin1(QUrl::toPercentEncoding(QStringLiteral(
+                "<title>ready</title><style>input{position:fixed;inset:0;width:100%;height:100%}</style>"
+                "<input onclick=\"document.title='clicked'\" oninput=\"document.title=this.value\">"))));
+        evaluate(R"(
+            view.openViewer({stage:view,objectName:"webViewer",x:80,y:90,
+                webWidth:480,webHeight:340,minWidth:50,minHeight:50,
+                model:{title:"Browser",media:{type:"web",filepath:webAsset}}});
+        )");
+        auto viewer = visualChild(view.get(), "webViewer"); QVERIFY(viewer);
+        auto media = qvariant_cast<QObject *>(viewer->property("mediaViewer")); QVERIFY(media);
+        QTRY_COMPARE_WITH_TIMEOUT(media->property("loadState").toString(), QString("ready"), 15000);
+        auto page = qvariant_cast<QQuickItem *>(media->property("mediaItem")); QVERIFY(page);
+        QTRY_COMPARE(page->property("title").toString(), QString("ready"));
+
+        const QPoint position = centerOf(viewer);
+        QVERIFY(!page->isEnabled());
+        clickAt(position, false);
+        QCOMPARE(page->property("title").toString(), QString("ready"));
+        const auto width = viewer->width();
+        pinchAt(position);
+        QVERIFY(viewer->width() > width);
+
+        viewer->setProperty("contentLocked", true);
+        QVERIFY(page->isEnabled());
+        clickAt(position, false);
+        QTRY_COMPARE(page->property("title").toString(), QString("clicked"));
+        QTest::keyClick(&window, Qt::Key_A);
+        QTRY_COMPARE(page->property("title").toString(), QString("a"));
+        const QRectF lockedGeometry(viewer->position(), viewer->size());
+        dragAt(position, QPoint(70, 0), false);
+        pinchAt(position);
+        QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, position);
+        QCOMPARE(QRectF(viewer->position(), viewer->size()), lockedGeometry);
+        QVERIFY(!viewer->property("fullscreen").toBool());
+
+        viewer->setProperty("contentLocked", false);
+        QVERIFY(!page->isEnabled());
+        QVERIFY(!page->hasActiveFocus());
+        dragAt(position, QPoint(70, 0), false);
+        QVERIFY(viewer->x() > lockedGeometry.x());
+    }
+
     void pdfTapRequiresLock_data() {
         QTest::addColumn<bool>("locked");
         QTest::addColumn<bool>("touch");
