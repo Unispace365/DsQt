@@ -10,6 +10,27 @@ import QtQuick.VirtualKeyboard.Styles
 // qmllint disable Quick.property-changes-parsed
 KeyboardStyle {
     id: currentStyle
+    property var wafflesSizing: null
+    // Convert Qt's design units to authored pixels at the Waffles keyboard's reference width.
+    // The host width already includes UI scale and any canvas-fit compensation.
+    readonly property real referenceScale: 437 / keyboardDesignWidth
+    function labelSize(role, designPixels) {
+        const context = currentStyle.wafflesSizing;
+        if (!context)
+            return Math.max(1, Math.round(designPixels * currentStyle.scaleHint));
+        const authored = context.metricValue("keyboard" + role + "FontSize", designPixels * currentStyle.referenceScale);
+        return context.fontSizeAtScale(authored, currentStyle.scaleHint / currentStyle.referenceScale);
+    }
+    readonly property int keyFontSize: labelSize("Key", 60)
+    readonly property int hintFontSize: labelSize("Hint", 60)
+    readonly property int actionFontSize: labelSize("Action", 50)
+    readonly property int modeFontSize: labelSize("Mode", 60)
+    readonly property int localeFontSize: labelSize("Locale", 44)
+    readonly property int previewFontSize: labelSize("Preview", 82)
+    readonly property int flickPreviewFontSize: labelSize("FlickPreview", 62)
+    readonly property int alternateFontSize: labelSize("Alternate", 60)
+    readonly property int candidateFontSize: Math.min(labelSize("Candidate", 44), Math.max(1, Math.floor(110 * scaleHint)))
+    readonly property int languageFontSize: Math.min(labelSize("Language", 44), Math.max(1, Math.floor(110 * scaleHint)))
     readonly property bool compactSelectionList: [InputEngine.InputMode.Pinyin, InputEngine.InputMode.Cangjie, InputEngine.InputMode.Zhuyin].indexOf(InputContext.inputEngine.inputMode) !== -1
     readonly property string fontFamily: "Roboto"  // app font (bundled by Dsqt.Waffles' DsTheme)
     readonly property real keyBackgroundMargin: Math.round(8 * scaleHint)
@@ -103,10 +124,15 @@ KeyboardStyle {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: keyContentMargin / 3
+                width: parent.width * 0.45
+                height: parent.height / 3
+                horizontalAlignment: Text.AlignRight
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 60 * scaleHint
+                    pixelSize: hintFontSize
                     capitalization: control.uppercased ? Font.AllUppercase : Font.MixedCase
                 }
             }
@@ -118,17 +144,21 @@ KeyboardStyle {
             }
             Text {
                 id: keyText
+                objectName: "wafflesKeyLabel"
                 text: control.displayText
                 color: keyTextColor
                 horizontalAlignment: Text.AlignHCenter
                 // Centre the glyph on the key (single letters were bottom-aligned before).
                 verticalAlignment: Text.AlignVCenter
                 anchors.fill: parent
-                anchors.margins: keyContentMargin
+                anchors.margins: keyContentMargin / 3
+                anchors.topMargin: keySmallText.visible ? keySmallText.y + keySmallText.height : keyContentMargin / 3
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 60 * scaleHint
+                    pixelSize: keyFontSize
                     capitalization: control.uppercased ? Font.AllUppercase : Font.MixedCase
                 }
             }
@@ -308,18 +338,19 @@ KeyboardStyle {
                 visible: text.length !== 0
                 text: control.actionId !== EnterKeyAction.None ? control.displayText : ""
                 clip: true
-                fontSizeMode: Text.HorizontalFit
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 color: keyTextColor
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 50 * scaleHint
+                    pixelSize: actionFontSize
                     capitalization: Font.AllUppercase
                 }
                 anchors.fill: parent
                 anchors.margins: Math.round(42 * scaleHint)
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
             }
         }
         states: [
@@ -482,10 +513,16 @@ KeyboardStyle {
                 color: keyTextColor
                 opacity: 0.5
                 anchors.centerIn: parent
+                width: parent.width * 0.8
+                height: parent.height * 0.8
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 44 * scaleHint
+                    pixelSize: localeFontSize
                 }
             }
         }
@@ -524,11 +561,13 @@ KeyboardStyle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.fill: parent
-                anchors.margins: keyContentMargin
+                anchors.margins: keyContentMargin / 3
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 60 * scaleHint
+                    pixelSize: modeFontSize
                     capitalization: Font.AllUppercase
                 }
             }
@@ -576,11 +615,13 @@ KeyboardStyle {
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.fill: parent
-                anchors.margins: keyContentMargin
+                anchors.margins: keyContentMargin / 3
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 60 * scaleHint
+                    pixelSize: modeFontSize
                     capitalization: Font.AllUppercase
                 }
             }
@@ -693,16 +734,18 @@ KeyboardStyle {
                 id: characterPreviewText
                 color: popupTextColor
                 text: characterPreview.text
-                fontSizeMode: Text.VerticalFit
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.verticalCenter: parent.verticalCenter
+                width: parent.width * (characterPreview.flickKeysVisible ? 0.4 : 1)
                 height: characterPreviewBackground.largeTextHeight
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 82 * scaleHint
+                    pixelSize: previewFontSize
                 }
             }
             Text {
@@ -710,17 +753,19 @@ KeyboardStyle {
                 text: characterPreview.flickLeft
                 visible: characterPreview.flickKeysVisible
                 opacity: 0.8
-                fontSizeMode: Text.VerticalFit
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.left: parent.left
                 anchors.leftMargin: characterPreviewBackground.smallTextMargin
                 anchors.verticalCenter: parent.verticalCenter
+                width: parent.width * 0.3
                 height: characterPreviewBackground.smallTextHeight
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 62 * scaleHint
+                    pixelSize: flickPreviewFontSize
                 }
             }
             Text {
@@ -728,17 +773,19 @@ KeyboardStyle {
                 text: characterPreview.flickTop
                 visible: characterPreview.flickKeysVisible
                 opacity: 0.8
-                fontSizeMode: Text.VerticalFit
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.top: parent.top
                 anchors.topMargin: characterPreviewBackground.smallTextMargin
                 anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width * 0.4
                 height: characterPreviewBackground.smallTextHeight
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 62 * scaleHint
+                    pixelSize: flickPreviewFontSize
                 }
             }
             Text {
@@ -746,17 +793,19 @@ KeyboardStyle {
                 text: characterPreview.flickRight
                 visible: characterPreview.flickKeysVisible
                 opacity: 0.8
-                fontSizeMode: Text.VerticalFit
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.right: parent.right
                 anchors.rightMargin: characterPreviewBackground.smallTextMargin
                 anchors.verticalCenter: parent.verticalCenter
+                width: parent.width * 0.3
                 height: characterPreviewBackground.smallTextHeight
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 62 * scaleHint
+                    pixelSize: flickPreviewFontSize
                 }
             }
             Text {
@@ -764,17 +813,19 @@ KeyboardStyle {
                 text: characterPreview.flickBottom
                 visible: characterPreview.flickKeysVisible
                 opacity: 0.8
-                fontSizeMode: Text.VerticalFit
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 1
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: characterPreviewBackground.smallTextMargin
                 anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width * 0.4
                 height: characterPreviewBackground.smallTextHeight
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 62 * scaleHint
+                    pixelSize: flickPreviewFontSize
                 }
             }
             states: State {
@@ -802,9 +853,14 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: 60 * scaleHint
+                pixelSize: alternateFontSize
             }
-            anchors.centerIn: parent
+            anchors.fill: parent
+            anchors.margins: 8 * scaleHint
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            fontSizeMode: Text.Fit
+            minimumPixelSize: 1
         }
         states: State {
             name: "current"
@@ -835,7 +891,11 @@ KeyboardStyle {
         }
     }
 
-    selectionListHeight: 85 * scaleHint
+    property FontMetrics candidateMetrics: FontMetrics {
+        font.family: currentStyle.fontFamily
+        font.pixelSize: currentStyle.candidateFontSize
+    }
+    selectionListHeight: Math.max(85 * scaleHint, candidateMetrics.height + 16 * scaleHint)
     selectionListDelegate: SelectionListItem {
         id: selectionListItem
         width: Math.round(selectionListLabel.width + selectionListLabel.anchors.leftMargin * 2)
@@ -850,7 +910,7 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: 44 * scaleHint
+                pixelSize: candidateFontSize
             }
             function decorateText(text, wordCompletionLength) {
                 if (wordCompletionLength > 0) {
@@ -945,7 +1005,7 @@ KeyboardStyle {
                 font {
                     family: fontFamily
                     weight: Font.Normal
-                    pixelSize: 44 * scaleHint
+                    pixelSize: labelSize("Handwriting", 44)
                     capitalization: {
                         if (InputContext.capsLockActive)
                             return Font.AllUppercase
@@ -1043,7 +1103,8 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: Qt.inputMethod.cursorRectangle.height * 0.8
+                pixelSize: currentStyle.wafflesSizing ? currentStyle.labelSize("PopupCandidate", 44)
+                    : Math.max(1, Qt.inputMethod.cursorRectangle.height * 0.8)
             }
             function decorateText(text, wordCompletionLength) {
                 if (wordCompletionLength > 0) {
@@ -1086,7 +1147,7 @@ KeyboardStyle {
 
     languageListDelegate: SelectionListItem {
         id: languageListItem
-        width: languageNameTextMetrics.width * 17
+        width: Math.min(keyboardDesignWidth * scaleHint, languageNameTextMetrics.width * 17)
         height: languageNameTextMetrics.height + languageListLabel.anchors.topMargin + languageListLabel.anchors.bottomMargin
         Text {
             id: languageListLabel
@@ -1102,7 +1163,7 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: 44 * scaleHint
+                pixelSize: languageFontSize
             }
         }
         TextMetrics {
@@ -1110,7 +1171,7 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: 44 * scaleHint
+                pixelSize: languageFontSize
             }
             text: "X"
         }
@@ -1119,7 +1180,7 @@ KeyboardStyle {
             font {
                 family: fontFamily
                 weight: Font.Normal
-                pixelSize: 44 * scaleHint
+                pixelSize: languageFontSize
             }
             elide: Text.ElideRight
             elideWidth: languageListItem.width - languageListLabel.anchors.leftMargin - languageListLabel.anchors.rightMargin
@@ -1179,7 +1240,7 @@ KeyboardStyle {
         visible: parent.blinkStatus
     }
 
-    fullScreenInputFont.pixelSize: 58 * scaleHint
+    fullScreenInputFont.pixelSize: labelSize("FullScreenInput", 58)
 
     functionPopupListDelegate: Item {
         id: functionPopupListItem

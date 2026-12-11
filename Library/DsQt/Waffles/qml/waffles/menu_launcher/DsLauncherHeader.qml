@@ -8,9 +8,12 @@ import Dsqt.Waffles
 Item {
     id: root
     property var launcher: null
+    function dp(size) { return root.launcher ? root.launcher.dp(size) : DsTheme.dp(size); }
+    function metric(name, fallback) { return root.launcher ? root.launcher.metric(name, fallback) : root.dp(fallback); }
+    function fontMetric(name, fallback) { return root.launcher ? root.launcher.fontMetric(name, fallback) : root.dp(fallback); }
     signal viewModeRequested(string mode)
-    implicitHeight: DsTheme.dp(28) + titleText.height
-                    + (tabs.visible ? DsTheme.dp(14) + tabs.height : 0)
+    implicitHeight: root.dp(28) + titleText.height
+                    + (tabs.visible ? root.dp(14) + tabs.height : 0)
 
     Text {
         id: titleText
@@ -18,13 +21,13 @@ Item {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.topMargin: DsTheme.dp(28)
-        anchors.leftMargin: DsTheme.dp(24)
-        anchors.rightMargin: DsTheme.dp(24)
+        anchors.topMargin: root.dp(28)
+        anchors.leftMargin: root.metric("horizontalPadding", 24)
+        anchors.rightMargin: root.metric("horizontalPadding", 24)
         text: root.launcher ? root.launcher.title : ""
         color: DsTheme.surfaceText
         font.family: root.launcher ? root.launcher.fontFamily : "Roboto"
-        font.pixelSize: root.launcher ? root.launcher.fontSize(32) : DsTheme.dp(32)
+        font.pixelSize: root.fontMetric("titleFontSize", 32)
         font.weight: Font.Thin
         font.letterSpacing: 0.5
         wrapMode: Text.WordWrap
@@ -38,21 +41,21 @@ Item {
         property string iconName
         property bool active: false
         signal clicked()
-        implicitWidth: DsTheme.dp(130) * (root.launcher ? Math.max(1, root.launcher.textScale) : 1)
-        implicitHeight: Math.max(DsTheme.dp(46), tabText.implicitHeight + DsTheme.dp(20))
+        implicitWidth: Math.max(root.metric("tabMinimumWidth", 130), tabText.implicitWidth + root.metric("tabIconSize", 22) + root.dp(38))
+        implicitHeight: Math.max(root.metric("tabMinimumHeight", 46), tabText.implicitHeight + root.dp(20))
         radius: height / 2
         color: pill.active ? DsTheme.selectedSurface : DsTheme.surfaceVariant
         border.color: DsTheme.stroke
         border.width: pill.active ? 0 : 1
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: DsTheme.dp(14)
-            anchors.rightMargin: DsTheme.dp(16)
-            spacing: DsTheme.dp(8)
+            anchors.leftMargin: root.dp(14)
+            anchors.rightMargin: root.dp(16)
+            spacing: root.dp(8)
             DsLauncherIcon {
-                Layout.preferredWidth: DsTheme.dp(22)
-                Layout.preferredHeight: DsTheme.dp(22)
-                sourceSize: DsTheme.dp(22)
+                Layout.preferredWidth: root.metric("tabIconSize", 22)
+                Layout.preferredHeight: root.metric("tabIconSize", 22)
+                sourceSize: root.metric("tabIconSize", 22)
                 source: root.launcher ? root.launcher.iconSource(pill.iconName) : ""
                 color: pill.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
             }
@@ -62,7 +65,7 @@ Item {
                 text: pill.label
                 color: pill.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
                 font.family: root.launcher ? root.launcher.fontFamily : "Roboto"
-                font.pixelSize: root.launcher ? root.launcher.fontSize(16) : DsTheme.dp(16)
+                font.pixelSize: root.fontMetric("tabFontSize", 16)
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
             }
@@ -79,8 +82,8 @@ Item {
         anchors.top: titleText.bottom
         anchors.left: titleText.left
         anchors.right: titleText.right
-        anchors.topMargin: DsTheme.dp(14)
-        spacing: DsTheme.dp(14)
+        anchors.topMargin: root.dp(14)
+        spacing: root.dp(14)
         visible: root.launcher && (root.launcher.contentTabVisible || root.launcher.searchTabVisible)
         TabPill {
             id: contentTab

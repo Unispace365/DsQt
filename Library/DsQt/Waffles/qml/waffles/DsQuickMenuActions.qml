@@ -7,16 +7,19 @@ QtObject {
     required property DsWaffleStage stage
     property bool ambientAvailable: false
     property list<string> actionIds: [
-        "content", "whiteboard", "forward", "arrange", "close_assets",
+        "presentation_controller", "whiteboard", "forward", "arrange", "close_assets",
         "gather", "back", "asset_browsing", "ambient"
     ]
     // Each ID may override iconText, iconSource/icon/iconPath, available and trigger(position).
     property var overrides: ({})
-    readonly property var entries: actionIds.map(action => root.entry(action))
+    readonly property var visibleActionIds: actionIds.filter(action =>
+        action !== "presentation_controller" || root.stage.canShowPresentationController)
+    readonly property var entries: visibleActionIds.map(action => root.entry(action))
     signal ambientRequested()
 
     function entry(action: string): var {
         const labels = {
+            presentation_controller: qsTr("Presentation Controller"),
             content: qsTr("Content"), whiteboard: qsTr("Whiteboard"), forward: qsTr("Forward"),
             arrange: qsTr("Arrange"), close_assets: qsTr("Close Assets"), gather: qsTr("Gather"),
             back: qsTr("Back"), asset_browsing: qsTr("Asset Browsing"), ambient: qsTr("Ambient")
@@ -24,16 +27,18 @@ QtObject {
         const custom = root.overrides[action] || {};
         const available = custom.available !== undefined ? custom.available : root.isAvailable(action);
         const standard = labels[action] !== undefined;
+        const presentation = action === "presentation_controller";
         const suffix = !available && action !== "whiteboard" ? "_disabled" : "";
         return Object.assign({
             action: action, iconText: labels[action] || action, available: available,
-            icon: standard ? action + suffix + ".svg" : "",
-            iconPath: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/quick_menu/"
+            icon: presentation ? "play.svg" : standard ? action + suffix + ".svg" : "",
+            iconPath: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/" + (presentation ? "media/" : "quick_menu/")
         }, custom, {action: action});
     }
 
     function isAvailable(action: string): bool {
         switch (action) {
+        case "presentation_controller": return root.stage.canShowPresentationController;
         case "content":
         case "asset_browsing": return root.stage.activeLauncher !== null;
         case "whiteboard": return root.stage.whiteboard !== null;
@@ -58,6 +63,7 @@ QtObject {
         }
         const position = root.stage.mapFromGlobal(globalPosition);
         switch (entry.action) {
+        case "presentation_controller": root.stage.togglePresentationController(); break;
         case "content": root.stage.showLauncher("content", position); break;
         case "asset_browsing": root.stage.showLauncher("search", position); break;
         case "whiteboard": root.stage.openWhiteboard(); break;

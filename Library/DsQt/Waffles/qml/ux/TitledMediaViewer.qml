@@ -24,7 +24,7 @@ DsTitledMediaViewer {
                 DsMediaControls {
                     id: mediaControls
                     edge: DsControlSet.Edge.BottomInner
-                    offset: DsTheme.dp(40)
+                    offset: metric("mediaControlsOffset", 40)
                     signalObject: viewer.signalObject
                 }
             ]

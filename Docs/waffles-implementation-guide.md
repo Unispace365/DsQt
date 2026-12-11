@@ -376,6 +376,141 @@ resource database, and platform ID together. If the expected platform is absent,
 correct the configuration or connect to the correct Bridge; do not modify the
 schema or author duplicate platform content to accommodate the mismatch.
 
+### Presentation controls and slide typography
+
+Playlists open with the controller hidden. Press **Ctrl+Shift+P** during an
+interactive presentation to show or hide it. Apps can also call
+`stage.showPresentationController()` or `stage.togglePresentationController()`
+from their own controls. The controller's Close button ends the playlist.
+
+Playback controls follow stage sizing and optional canvas-fit compensation.
+Set authored overrides in `[waffles.sizing.metrics]` or in a custom
+`PresentationController.metrics` map. Examples include
+`presentationBarWidth`, `presentationCounterFontSize`, and
+`presentationNextButtonSize` or `presentationNextIconSize`. The per-button
+roles are `Previous`, `Play`, `Next`, and `Close`. The bar scrolls if the
+controls cannot all fit at their resolved sizes.
+
+Slide text uses its existing composition sizing by default. To opt in, set
+`adjustFontSize: true` on a slide descriptor or on the QML template instance.
+The template adds the effective stage font +/− in slide pixels. Its text
+keeps the authored scale from the template, including any existing text fit
+or elision. Custom templates derived from `DsTemplateFrame` can use
+`font.pixelSize: root.authoredFontSize(baseSize)` for each label that should
+participate. For a custom particle `textFont` binding, call the same function
+when setting its pixel size.
+
+### Stage and launcher sizing
+
+The sizing hierarchy is global defaults → stage → component → named element
+metrics. Migrated components are the launcher and its visuals, viewer title and
+corner buttons, media controls, media fullscreen controller, and stage launcher
+button. Other components retain their existing sizing; see the
+[delivery plan](waffles-sizing-plan.md).
+
+`[waffles.theme]` supplies `uiScale = 1`, `fontScale = 1` and
+`fontSizeOffset = 0`. Each `DsWaffleStage` owns a `DsSizing` context exposed as
+`stage.sizing`. Its `uiScale`, `fontScale` and `fontSizeOffset` initially follow
+the global defaults. `[waffles.sizing]` can replace those defaults for stages;
+ordinary QML assignments override them independently per stage.
+
+For child contexts, UI/font scales multiply inherited values and font offsets
+add. Geometry resolves as `round(authoredSize * effectiveUiScale)`. Fonts resolve
+as `max(1, round(max(1, authoredSize * effectiveFontScale + effectiveFontSizeOffset)
+* effectiveUiScale))`. Offsets are signed authored logical pixels, before UI
+scaling. Invalid nonpositive/nonfinite scale inputs fall back to `1`; nonfinite
+offsets fall back to `0`. Round only the final result.
+
+Canvas-fit compensation is optional and defaults off. The host supplies a
+positive uniform `canvasScale`; enabling `compensateCanvasScale` divides stage
+interface metrics by that factor. Supply only canvas fitting, excluding OS
+device pixel ratio and deliberate user zoom. For a fixed-size canvas:
+
+```qml
+DsWaffleStage {
+    id: stage
+    uiScale: 1.1
+    fontScale: 1.0
+    fontSizeOffset: 2
+    canvasScale: Math.min(fit.width / fit.preferredWidth,
+                         fit.height / fit.preferredHeight)
+    compensateCanvasScale: true
+}
+```
+
+Here `fit` is the host application's `DsFitView`; this expression assumes its
+normal fitting mode. Hosts supporting fit toggles must supply `1` when fitting
+is disabled or original-size mode is active. At a fit factor of `0.5`, a 40-unit
+control with UI scale `1` resolves to 80 canvas units and displays at 40 window
+logical pixels. This does not resize media or authored slide composition.
+Allocate enough canvas space for compensated panels. There is no OS display
+detection or automatic physical sizing.
+
+### Viewer chrome and stage buttons
+
+`stage.sizingMetrics` (or `[waffles.sizing.metrics]`) supplies named authored
+defaults for viewer chrome and the stage launcher-reopen button. A viewer adds
+`chromeScale`, `chromeTextScale`, `chromeFontSizeOffset` and `chromeMetrics`.
+Their settings defaults come from `[waffles.viewer.chrome]` (`uiScale`,
+`textScale`, `fontSizeOffset`, and a `metrics` table). Each control set can add
+its own `uiScale`, `textScale`, `fontSizeOffset` and `metrics`. Numeric overrides
+must be finite and nonnegative; invalid or absent metrics inherit from the base
+context. Use `sizing.metric()` for geometry and `sizing.fontMetric()` for fonts.
+
+```qml
+DsWaffleStage {
+    sizingMetrics: ({ viewerButtonSize: 44, launcherButtonSize: 88 })
+    viewer: Component {
+        TitledMediaViewer {
+            chromeFontSizeOffset: 2
+            chromeMetrics: ({ closeButtonSize: 48, viewerTitleFontSize: 18 })
+        }
+    }
+}
+```
+
+Assign a new metrics object when changing overrides. `IconButton` also accepts
+`sizing` and its own `metrics` for custom individual buttons. Its `metricPrefix`
+selects specific names, e.g. `closeButtonSize` and `closeIconSize`, falling back
+to common viewer metrics. Button hit regions follow the resolved dimensions;
+minimum targets and glyph padding can require a larger size than requested.
+
+| Named metrics | Authored defaults |
+| --- | --- |
+| `viewerButtonSize`, `viewerMinimumButtonSize`, `viewerIconSize`, `viewerIconPadding`, `viewerButtonRadius` | `37`, `24`, `16`, `6`, `20` |
+| `closeButtonSize`, `fullscreenButtonSize`; `closeIconSize`, `fullscreenIconSize` | Common viewer defaults; media fullscreen controller uses its own defaults below |
+| `viewerButtonSpacing` | `-1` shared-edge overlap; supplied overrides must be nonnegative |
+| `viewerTitleHeight`, `viewerTitleFontSize`, `viewerTitlePadding`, `viewerTitleVerticalPadding` | `43`, `16`, `20`, `16` |
+| `mediaControlsHeight`, `mediaControlsOffset`, `mediaHorizontalPadding`, `mediaVerticalPadding`, `mediaSpacing` | `37`, `40`, `12`, `13`, `8` |
+| `mediaButtonSize`, `mediaMinimumButtonSize`, `mediaIconSize` | `24`, `24`, `16` |
+| `videoControlsWidth`, `pdfControlsWidth`, `webControlsWidth` | `356`, `268`, `172` minimum requested pill widths |
+| `sliderTrackHeight`, `sliderHandleSize`, `mediaSliderHeight`, `mediaSliderPadding`, `scrubberMinimumWidth`, `volumeSliderWidth` | `4`, `12`, `24`, `6`, `24`, `80` |
+| `pageCountWidth`, `pageCountFontSize` | `48`, `12` (counter can grow for its text) |
+| `launcherButtonSize`, `launcherButtonMinimumSize`, `launcherButtonIconSize`, `launcherButtonPadding`, `launcherButtonRadius` | `80`, `44`, `36`, `12`, `14` |
+| `launcherButtonLeftMargin`, `launcherButtonBottomMargin` | `48`, `48` |
+| `fullscreenTabSize`, `fullscreenBarWidth`, `fullscreenBarHeight`, `fullscreenBarRadius`, `fullscreenTabRadius` | `30`, `444`, `99`, `20`, `8` |
+| `fullscreenButtonSize`, `fullscreenIconSize` within the media fullscreen controller | `24`, `16` |
+| `fullscreenPadding`, `fullscreenLeftPadding`, `fullscreenTabGap`, `fullscreenSpacing`, `fullscreenRowSpacing`, `fullscreenTitleHeight` | `10`, `28`, `8`, `8`, `6`, `24` |
+
+Individual media actions accept `<action>ButtonSize` and `<action>IconSize`:
+`play`, `loop`, `mute`, `previousPage`, `nextPage`, `resetPdf`, `lockPdf`,
+`keyboard`, `back`, `forward`, `reload`, and `lockWeb`.
+
+The title strip and media rows grow with fonts. Corner buttons scroll vertically
+in short viewers; media controls scroll horizontally in narrow viewers. Pill
+widths grow to accommodate minimum targets (the default web row needs 184 units
+with its five buttons and padding). Media opening size, aspect fitting, resize
+bounds and fullscreen media geometry retain their existing policy.
+
+`FullscreenController` follows the current viewer's context and can add its own
+`uiScale`, `textScale`, `fontSizeOffset` and `metrics`. Existing `barWidth`,
+`barHeight`, `tabSize`, `barRadius` and `tabRadius` properties remain resolved
+logical pixels. Default bar height grows with its contents; default bar width
+is bounded by available parent width while retaining space for window buttons.
+Media controls can scroll inside the bar. The host must still provide enough
+space for the controller's minimum window-button area. Presentation controllers
+and authored presentation text remain a later migration.
+
 ### Configure and replace launcher visuals
 
 `DsContentLauncher` owns browsing, search, row activation, scrolling, dragging,
@@ -394,18 +529,39 @@ application after editing TOML. Ordinary QML property assignments override them.
 | `width`, `height` | `viewerWidth`, `viewerHeight` | `453`, `762` design units |
 | `fontFamily` | `fontFamily` | `"Roboto"` |
 | `textScale` | `textScale` | `1.0` |
+| `uiScale` | `uiScale` | `1.0`, relative to stage sizing |
+| `fontSizeOffset` | `fontSizeOffset` | `0`, added to stage font offset |
 | `rowHeight` | `rowHeight` | `52` design units, minimum requested row height |
+| `metrics` table | `metrics` | Empty map of named authored dimensions/font sizes |
 | `contentTabVisible`, `searchTabVisible` | Same names | `true`, `true` |
 | `iconDirectory` | `iconDirectory` | Empty: use bundled SVGs |
 | `icons` table | `iconOverrides` | Empty map of icon name to URL |
 
-TOML dimensions pass through `DsTheme.dp()`. QML dimension properties use
-logical pixels; use `DsTheme.dp()` explicitly when assigning them. `textScale`
-multiplies launcher text sizes (minimum effective scale `0.5`), in addition to
-the overall theme `uiScale`. Headers and rows grow for text and long labels
-elide within their available width. Provide enough panel height for results
-and the keyboard. Shared loading/empty-state messages and the keyboard retain
-their own typography.
+TOML dimensions pass through the launcher's sizing context. Existing QML
+properties `viewerWidth`, `viewerHeight` and `rowHeight` remain **resolved logical
+pixels**; use `launcher.dp(value)` when assigning authored dimensions to them.
+`textScale` multiplies inherited font scaling (minimum local multiplier `0.5`).
+Headers and rows grow for text; long labels elide within the available width.
+Shared loading/empty-state messages follow the launcher context. The docked
+keyboard follows its host width. The bundled Waffles keyboard style also uses
+the host's `DsSizing` for typography. Provide enough panel height for results
+and the keyboard.
+
+`launcher.metric(name, fallback)` resolves a named geometry override;
+`launcher.fontMetric(name, fallback)` resolves a named font override. These and
+`launcher.dp()` / `launcher.fontSize()` are also available to replacement visuals.
+All values in `metrics` are unscaled authored units. Assign a new metrics object
+when changing overrides at runtime so bindings update.
+
+| Named metrics | Defaults |
+| --- | --- |
+| `horizontalPadding`, `rowSpacing`, `rowVerticalPadding` | `24`, `12`, `16` |
+| `rowMinimumHeight` | `rowHeight` setting, otherwise `52` |
+| `thumbnailSize`, `leadingIconSize`, `trailingIconSize` | `34`, `20`, `16` |
+| `tabMinimumWidth`, `tabMinimumHeight`, `tabIconSize` | `130`, `46`, `22` |
+| `closeButtonSize`, `closeIconSize`, `scrollbarWidth` | `44`, `24`, `6` |
+| `titleFontSize`, `tabFontSize`, `rowFontSize` | `32`, `16`, `14` |
+| `sectionFontSize`, `filterFontSize`, `searchFontSize` | `10`, `13`, `15` |
 
 Tab visibility controls the buttons only. `viewMode`, including its default
 `"content"`, and `stage.showLauncher("content" | "search")` remain available.
@@ -419,6 +575,11 @@ height = 820
 textScale = 1.25
 rowHeight = 64
 icons.search = "%APP%/data/images/brand/search.svg"
+
+[waffles.launcher.metrics]
+closeButtonSize = 52
+rowFontSize = 16
+horizontalPadding = 28
 ```
 
 All 19 standard launcher SVGs are bundled with Waffles. Individual icon
@@ -457,12 +618,13 @@ DsContentLauncher {
             property var launcher: null
             property var entry: null
             property bool selected: false
-            implicitHeight: Math.max(DsTheme.dp(64), label.implicitHeight + DsTheme.dp(24))
+            function dp(value) { return row.launcher ? row.launcher.dp(value) : DsTheme.dp(value); }
+            implicitHeight: Math.max(row.dp(64), label.implicitHeight + row.dp(24))
             color: selected ? DsTheme.selectedSurface : "transparent"
             Text {
                 id: label
                 anchors.fill: parent
-                anchors.margins: DsTheme.dp(12)
+                anchors.margins: row.dp(12)
                 text: row.entry ? row.entry.title : ""
                 color: row.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
                 font.family: row.launcher ? row.launcher.fontFamily : "Roboto"
@@ -478,6 +640,37 @@ DsContentLauncher {
 Appearance settings do not change the Bridge content contract. Configure
 content types, search filters, browse/open policy, and routing in
 `waffles_content.toml` and the application adapter.
+
+### Keyboard typography
+
+The search keyboard inherits launcher sizing and the floating keyboard inherits
+stage sizing. The floating frame also uses the stage context for its width and
+title and close label. The bundled style applies the host's font scale and
+signed font offset before scaling the result to the keyboard's actual width.
+That width already includes any UI scale and canvas-fit compensation. Keys and
+previews fit larger text into their layout, and the word candidate row can grow.
+
+Use `[waffles.keyboard]` for an optional keyboard-wide `textScale` or
+`fontSizeOffset`. Set named overrides in `[waffles.keyboard.metrics]`,
+`[waffles.sizing.metrics]`, or a keyboard component's `metrics` map. For example:
+
+```toml
+[waffles.keyboard.metrics]
+keyboardKeyFontSize = 20
+keyboardHintFontSize = 14
+keyboardPreviewFontSize = 26
+keyboardCandidateFontSize = 16
+keyboardAlternateFontSize = 20
+```
+
+Font values are authored pixels at the default 437-unit keyboard width. The
+bundled style also recognizes the roles `Action`, `Mode`, `Locale`,
+`FlickPreview`, `PopupCandidate`, `Language`, `Handwriting`, and
+`FullScreenInput` in the same `keyboard<Role>FontSize` pattern. For the floating
+frame, use `keyboardTitleFontSize`, `keyboardCloseFontSize`, and
+`keyboardFloatingWidth`. The E-menu sizing window can preview inherited stage
+values and named metrics. Keyboard-specific metrics take precedence.
+Third-party Qt Virtual Keyboard styles use their own typography.
 
 ## 5. Register templates and handle hotspots
 
@@ -577,10 +770,11 @@ while the stage's whiteboard or ambient view is shown. Hidden or disabled hosts
 close their menus. `closeMenus()` explicitly closes all menus; `openAt(point)`
 opens a menu at a point **local to the host**.
 
-The nine defaults, in order, are `content`, `whiteboard`, `forward`, `arrange`,
-`close_assets`, `gather`, `back`, `asset_browsing`, and `ambient`. Availability
-follows stage state. Content opens the launcher's content view; Asset Browsing
-opens its search view. Ambient emits `ambientRequested()` for the app to handle.
+The default order is `presentation_controller`, `whiteboard`, `forward`,
+`arrange`, `close_assets`, `gather`, `back`, `asset_browsing`, and `ambient`.
+Presentation Controller appears only during an interactive presentation and
+toggles the playback bar. Asset Browsing opens the launcher's search view.
+Ambient emits `ambientRequested()` for the app to handle.
 
 ### Change entries, order, and actions
 
@@ -589,6 +783,9 @@ to replace `iconText`, icons (`iconSource`, or `icon` and `iconPath`),
 `available`, or `trigger(position)`. A custom ID needs a callback; an explicit
 `available: false` prevents dispatch. Use bindings or replace override objects
 when changing them at runtime.
+
+Apps can explicitly include the legacy `content` action to open the launcher's
+content view.
 
 ```qml
 DsWaffleQuickMenu {
@@ -617,12 +814,25 @@ A `trigger` override replaces the standard action's behavior.
 ### Appearance and activation
 
 Waffles defaults to bundled Roboto at 16 px and `DsTheme.accent`.
-Set `config: ({fontFamily: "Roboto", fontSize: 20})` for larger labels.
+Use `metrics: ({quickMenuFontSize: 20})` for larger labels while retaining the shared sizing configuration.
 The circular visual wraps to two lines and fits text inside padded wedge bounds;
 long labels can shrink or elide. Standard action icons are bundled in Waffles,
 and close/selection icons in Core. Applications need no `quick_menu` directory
 for the defaults. `config.closeIcon`, `config.closePressedIcon`, and
 `config.selectionArrow` override the control icons.
+
+The center close button has a contrasting circular 72 × 72 target, a centered 40 × 40 normal icon,
+and a 64 × 64 pressed visual. `DsWaffleQuickMenu` exposes `closeButtonSize`,
+`closeIconSize` and `closePressedIconSize`; Core's `DsQuickMenu` also accepts
+them through `config`. The target always contains both icon states and does
+not depend on image loading. Public close dimensions remain resolved menu-canvas
+units; their default bindings use the shared stage sizing context.
+`config.closeBackgroundColor` and `config.closeBorderColor` customize the disc;
+Waffles defaults follow its theme surface and stroke.
+
+Core's build rejects SVGs that are still Git LFS pointers. Materialize the
+checkout's LFS assets before rebuilding. The menu regression tests also decode
+the bundled close/selection SVGs and check both mouse and touch closing.
 
 Use `rightClickEnabled` and `touchEnabled` to choose activation methods.
 `minimumTouchCount` defaults to 5, `minimumClusterSeparation` to 300,
@@ -793,7 +1003,7 @@ does not replace this connection.
 | `[waffles.theme]` | DsQt | Colors, glass, and `uiScale` for interface controls. |
 | `[waffles.viewer]` | DsQt | Viewer size limits, initial dimensions, and open/close animation. |
 | `[waffles.fullscreen]` | DsQt | Fullscreen margins and scrim appearance. |
-| `[waffles.keyboard]` | DsQt | Keyboard style and locales. |
+| `[waffles.keyboard]` | DsQt | Keyboard style, locales, and typography overrides for the bundled Waffles style. |
 | `[waffles] controlsIdleSeconds` | DsQt | Delay before eligible viewer controls hide; `0` disables. |
 | `[waffles.playlist] defaultTransition`, `transitionDuration`, `crossfadeMs` | DsQt | Per-slide transitions and whole-playlist crossfade. |
 | `[waffles.playlist] autoStartAmbient` | ECPresenter | Whether the application auto-starts/returns automatically to ambient playback. |
@@ -1107,3 +1317,55 @@ These settings are independent of background particles and Particle Text. The so
 texture is capped at 2048 pixels per dimension. Playback/animation suspension retains
 the media position and particle phase. GPU rendering requires a hardware scene-graph
 backend; software-backend tests cover the non-rendering contract separately.
+
+### Per-stage quick-menu sizing
+
+`DsWaffleQuickMenu.sizing` inherits `stage.sizing`, including optional canvas-fit
+compensation. Local `uiScale`, `textScale`, `fontSizeOffset`, and `metrics` come
+from `[waffles.quickMenu]` and `[waffles.quickMenu.metrics]`. The hierarchy is
+stage defaults → menu adjustments → named metrics / action overrides. Core
+receives resolved dimensions and has no Waffles dependency.
+
+Named metrics (authored pixels) include `quickMenuInnerRadius` (125),
+`quickMenuOuterRadius` (230), `quickMenuMinimumRingWidth` (105),
+`quickMenuCloseClearance` (12), `quickMenuIconSize` (28), `quickMenuFontSize` (16),
+`quickMenuMinimumFontSize` (8), `quickMenuLabelInset` (6), `quickMenuLabelSpacing`
+(4), `quickMenuArrowSize` (24), `quickMenuBorderWidth` (4),
+`quickMenuHighlightWidth` (8), `quickMenuHighlightInset` (2),
+`quickMenuPaintPadding` (24), `quickMenuCloseBorderWidth` (1),
+`quickMenuCloseButtonSize` (72), `quickMenuCloseIconSize` (40),
+`quickMenuClosePressedIconSize` (64), `quickMenuEdgeMargin` (8),
+`quickMenuClusterSeparation` (300), and `quickMenuClusterSize` (300).
+Radii are minimum requests: the hole grows to clear the close control, and the
+ring grows for icons and typography. Long labels can still fit or elide within
+wedge bounds. A menu larger than its host is centered; it is not silently shrunk.
+Cluster count and hold time remain independent of sizing.
+
+For individual actions, `actionOverrides: ({content: {iconWidth: 36,
+iconHeight: 32, fontSize: 20}})` supplies authored dimensions, resolved once
+through the same menu context. `closeButtonSize`, `closeIconSize`, and
+`closePressedIconSize` remain resolved public properties for compatibility;
+prefer named metrics for new authored-unit overrides.
+
+### Sizing debug window in the E menu
+
+Apps connect a stage explicitly; Core keeps the Waffles module optional:
+
+```qml
+DsAppBase {
+    sizingDebugView: Component {
+        DsSizingDebugWindow { stage: waffleStage }
+    }
+    DsWaffleStage { id: waffleStage }
+}
+```
+
+Press **E → Tools → Waffles Sizing**. The independent window previews stage UI
+scale, font scale, signed font size offset, canvas-fit compensation, and named
+element metrics. It shows the current host fit factor and effective scale.
+The debug controls use ordinary window sizing so stage compensation cannot make
+them unusable. Changes live in `stage.sizing.debugOverrides`, persist when the
+window is closed, and are session-only. **Reset stage preview** clears them and
+restores the original bindings; it does not write TOML files. Component-local
+metrics retain their normal precedence over inherited stage metrics. OS-based
+automatic sizing remains excluded.

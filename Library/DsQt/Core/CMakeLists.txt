@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.29)
 
+# A pointer file is valid resource input to rcc but cannot render as an SVG.
+file(GLOB_RECURSE _core_svg_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/*.svg")
+foreach(_asset IN LISTS _core_svg_assets)
+    file(STRINGS "${_asset}" _first_line LIMIT_COUNT 1)
+    if(_first_line STREQUAL "version https://git-lfs.github.com/spec/v1")
+        message(FATAL_ERROR "Git LFS asset is not materialized: ${_asset}. Run git lfs pull before building DsQt.")
+    endif()
+endforeach()
+
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/core/dsVersion.h.in
     ${CMAKE_CURRENT_BINARY_DIR}/core/dsVersion.h

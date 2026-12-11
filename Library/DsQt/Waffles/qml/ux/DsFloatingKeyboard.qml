@@ -8,10 +8,8 @@ import Dsqt.Waffles
 // a close button. Toggled via DsWaffleStage.floatingKeyboardShown and hosted on the stage's
 // modal3 (top) layer so it floats above everything and isn't clipped.
 //
-// Width matches the launcher's docked search keyboard (launcher panel dp(453) minus its dp(8)
-// side gutters → dp(437)) so the two keyboards are the same size; the InputPanel derives its
-// height from that width. Sizes are in chrome units (DsTheme.dp) so the whole thing scales with
-// uiScale. The frame is shown as soon as it's toggled on so the user can then tap a field; keys
+// The default width matches the launcher's docked search keyboard. The InputPanel derives its
+// height from that width. The frame is shown as soon as it's toggled on so the user can tap a field; keys
 // route once a control (e.g. a web input) takes focus.
 //
 // NOTE: shares the single global InputContext with the launcher's docked keyboard, so only one
@@ -19,8 +17,15 @@ import Dsqt.Waffles
 Item {
     id: fkb
 
-    // Match the launcher's docked keyboard width (panel 453 − 2×8 gutters), uiScale-aware.
-    property int kbWidth: DsTheme.dp(437)
+    property alias baseSizing: kbd.baseSizing
+    property alias stage: kbd.stage
+    property alias textScale: kbd.textScale
+    property alias fontSizeOffset: kbd.fontSizeOffset
+    property alias metrics: kbd.metrics
+    readonly property DsSizing sizing: kbd.sizing
+    // Public width is resolved; the metric is authored at the base UI size.
+    property real maximumWidth: Infinity
+    property int kbWidth: Math.min(maximumWidth, sizing.metric("keyboardFloatingWidth", 437))
     signal closeRequested()
 
     width: kbWidth
@@ -37,10 +42,10 @@ Item {
     // flat tinted frame reads fine here. Upgradeable later — see backlog.)
     Rectangle {
         anchors.fill: parent
-        radius: DsTheme.dp(20)
+        radius: fkb.sizing.dp(20)
         color: Qt.rgba(DsTheme.surface.r, DsTheme.surface.g, DsTheme.surface.b, 0.92)
         border.color: DsTheme.stroke
-        border.width: DsTheme.glassBorderWidth
+        border.width: fkb.sizing.dp(DsTheme.glassBorderWidth)
     }
 
     HoverHandler { blocking: true }
@@ -62,7 +67,7 @@ Item {
         // Drag bar + close button.
         Item {
             width: parent.width
-            height: DsTheme.dp(44)
+            height: Math.max(fkb.sizing.dp(44), titleLabel.implicitHeight + fkb.sizing.dp(8), closeButton.height)
 
             MouseArea {
                 anchors.fill: parent
@@ -77,29 +82,35 @@ Item {
             DragHandler { target: fkb }
 
             Text {
+                id: titleLabel
                 anchors.left: parent.left
-                anchors.leftMargin: DsTheme.dp(20)
+                anchors.leftMargin: fkb.sizing.dp(20)
+                anchors.right: closeButton.left
+                anchors.rightMargin: fkb.sizing.dp(8)
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Keyboard"
+                text: qsTr("Keyboard")
+                elide: Text.ElideRight
                 color: DsTheme.surfaceText
                 font.family: "Roboto"
                 font.weight: 100
-                font.pixelSize: DsTheme.dp(16)
+                font.pixelSize: fkb.sizing.fontMetric("keyboardTitleFontSize", 16)
             }
 
             Rectangle {
+                id: closeButton
                 anchors.right: parent.right
-                anchors.rightMargin: DsTheme.dp(12)
+                anchors.rightMargin: fkb.sizing.dp(12)
                 anchors.verticalCenter: parent.verticalCenter
-                width: DsTheme.dp(28)
-                height: DsTheme.dp(28)
-                radius: DsTheme.dp(8)
+                width: Math.max(fkb.sizing.dp(28), closeGlyph.implicitWidth + fkb.sizing.dp(8))
+                height: Math.max(fkb.sizing.dp(28), closeGlyph.implicitHeight + fkb.sizing.dp(8))
+                radius: fkb.sizing.dp(8)
                 color: DsTheme.surfaceVariant
                 Text {
+                    id: closeGlyph
                     anchors.centerIn: parent
                     text: "✕"
                     color: DsTheme.surfaceText
-                    font.pixelSize: DsTheme.dp(14)
+                    font.pixelSize: fkb.sizing.fontMetric("keyboardCloseFontSize", 14)
                 }
                 TapHandler {
                     gesturePolicy: TapHandler.ReleaseWithinBounds

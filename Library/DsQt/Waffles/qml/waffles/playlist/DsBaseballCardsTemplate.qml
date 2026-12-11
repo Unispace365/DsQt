@@ -26,6 +26,7 @@ DsTemplateFrame {
             stage: root.stage
             unit: root.unit
             fontFamily: root.fontFamily
+            authoredFontSize: root.authoredFontSize
             onMediaRequested: item => root.openMedia(item)
         }
     }
