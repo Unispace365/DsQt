@@ -102,3 +102,6 @@ description = "Seconds between node watcher polls (at least 0.01)."
 
 [appHost.exitOnQuit]
 description = "On quit, ask DsAppHost to stop the app rather than restart it."
+
+[appHost.logFile]
+description = "DsAppHost's log file, shown by Logs > AppHost. Defaults to %DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log, where DsAppHost writes it."

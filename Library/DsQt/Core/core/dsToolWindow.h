@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFont>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -110,9 +111,16 @@ class DsQmlToolWindows : public QObject {
     Q_OBJECT
     QML_NAMED_ELEMENT(DsToolWindows)
     QML_SINGLETON
+    // The system's UI font and fixed-pitch font, for QML tool windows to use
+    // instead of the application font.
+    Q_PROPERTY(QFont uiFont READ uiFont CONSTANT)
+    Q_PROPERTY(QFont fixedFont READ fixedFont CONSTANT)
 
 public:
     explicit DsQmlToolWindows(QObject *parent = nullptr);
+
+    QFont uiFont() const;
+    QFont fixedFont() const;
 
     // Makes `window` transient to the main window, restores the geometry saved
     // under `key`, and saves it whenever the window is hidden and when the
