@@ -194,6 +194,9 @@ message(STATUS "DsQt modules: ${DSQT_ENABLED_MODULES}; minimum Qt: ${DSQT_MINIMU
 find_package(Qt6 ${DSQT_MINIMUM_QT} REQUIRED COMPONENTS ${DSQT_REQUIRED_QT_COMPONENTS})
 qt_standard_project_setup(REQUIRES 6.12)
 
+# Mouse touch simulation injects through Qt's native input pipeline.
+find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate)
+
 if(DSQT_QT_VERSION AND NOT Qt6_VERSION VERSION_EQUAL DSQT_QT_VERSION)
     message(FATAL_ERROR
         "DsQt: triplet pins Qt ${DSQT_QT_VERSION}, but CMake selected Qt ${Qt6_VERSION}. "
@@ -269,6 +272,7 @@ if(DSQT_BUILD_TESTS)
     if("Qsys" IN_LIST DSQT_ENABLED_MODULES)
         add_subdirectory(Tests/Qsys)
     endif()
+    add_subdirectory(Tests/MouseTouch)
     add_subdirectory(Tests/Effects)
     if("TouchEngine" IN_LIST DSQT_ENABLED_MODULES)
         add_subdirectory(Tests/TouchEngine)
