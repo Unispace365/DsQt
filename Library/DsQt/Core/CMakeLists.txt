@@ -18,6 +18,7 @@ qt_add_qml_module(Core
     VERSION 1.0
     OUTPUT_TARGETS CoreTargets
     QML_FILES
+        qml/ui/DsMouseTouchOverlay.qml
         qml/ui/DsQuickMenuHost.qml
         qml/ui/DsQuickMenuTouchHost.qml
         #qml/bridge/DsBridgeQueryControls.qml
@@ -64,6 +65,7 @@ qt_add_qml_module(Core
         settings/dsTomlEditor.cpp settings/dsTomlEditor.h
         settings/dsQmlSettingsProxy.cpp settings/dsQmlSettingsProxy.h
         settings/dsQmlSettingsViewerHelper.cpp settings/dsQmlSettingsViewerHelper.h
+        ui/dsQmlMouseTouch.h ui/dsQmlMouseTouch.cpp
         ui/dsQmlClock.h ui/dsQmlClock.cpp
         ui/dsQmlClusterManager.h ui/dsQmlClusterManager.cpp
         ui/dsQmlClusterView.h ui/dsQmlClusterView.cpp
@@ -159,7 +161,7 @@ target_include_directories(Core
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(Core PRIVATE tomlplusplus::tomlplusplus)
+target_link_libraries(Core PRIVATE tomlplusplus::tomlplusplus Qt6::GuiPrivate)
 
 
 # Prefix the installed library file so it cannot collide with another port in

@@ -1,29 +1,15 @@
 #include "ui/dsQmlClusterManager.h"
 
 #include <QPointerEvent>
-#include <algorithm>
 
 namespace dsqt::ui {
 DsQmlClusterManager::DsQmlClusterManager(QQuickItem* parent):QQuickItem(parent) {
     this->setAcceptTouchEvents(true);
-    this->setAcceptedMouseButtons(Qt::MouseButton::AllButtons);
+    this->setAcceptedMouseButtons(Qt::NoButton);
     mClusters = new DsQmlTouchClusterList(this);
 }
 
 uint64_t DsQmlClusterManager::mMaxClusterId = 1;
-
-void DsQmlClusterManager::updateSimulatedTouches(const QPointF &position, QEventPoint::State state)
-{
-    for (int i = 0; i < m_simulatedTouchCount; ++i) {
-        const QTransform rotation = QTransform().rotate(360.0 * i / m_simulatedTouchCount);
-        TouchInfo touch;
-        touch.mPoint = position + 50 * rotation.map(QPointF(0, 1));
-        // Negative IDs keep simulated contacts separate from real touch IDs (+1 below).
-        touch.mFingerId = -i - 1;
-        touch.mState = state;
-        parseTouch(touch);
-    }
-}
 
 void DsQmlClusterManager::claimTouchClusters(QTouchEvent *event)
 {
@@ -58,32 +44,6 @@ void DsQmlClusterManager::claimTouchClusters(QTouchEvent *event)
 bool DsQmlClusterManager::event(QEvent *event)
 {
     switch (event->type()) {
-    case QEvent::MouseButtonPress:
-    case QEvent::MouseMove:
-    case QEvent::MouseButtonRelease: {
-        auto mouse = static_cast<QMouseEvent *>(event);
-        if (event->type() == QEvent::MouseButtonPress
-            && (mouse->modifiers() & Qt::ShiftModifier) && m_simulatedTouchCount == 0) {
-            m_simulatedTouchCount = qMax(1, m_minClusterTouchCount);
-            setKeepMouseGrab(true);
-        }
-        if (m_simulatedTouchCount == 0)
-            break;
-        auto state = QEventPoint::Updated;
-        if (event->type() == QEvent::MouseButtonPress)
-            state = QEventPoint::Pressed;
-        else if (event->type() == QEvent::MouseButtonRelease && mouse->buttons() == Qt::NoButton)
-            state = QEventPoint::Released;
-        mouse->clearPassiveGrabbers(mouse->point(0));
-        mouse->setExclusiveGrabber(mouse->point(0), this);
-        updateSimulatedTouches(mouse->position(), state);
-        if (state == QEventPoint::Released) {
-            m_simulatedTouchCount = 0;
-            setKeepMouseGrab(false);
-        }
-        mouse->accept();
-        return true;
-    }
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
     case QEvent::TouchEnd: {
@@ -117,7 +77,7 @@ bool DsQmlClusterManager::event(QEvent *event)
         break;
     }
     case QEvent::TouchCancel:
-        cancelTouches(false);
+        cancelTouches();
         m_claimedTouchIds.clear();
         setKeepTouchGrab(false);
         break;
@@ -127,20 +87,14 @@ bool DsQmlClusterManager::event(QEvent *event)
     return QQuickItem::event(event);
 }
 
-void DsQmlClusterManager::cancelTouches(bool simulated)
+void DsQmlClusterManager::cancelTouches()
 {
     // Cancellation must not activate a menu as a successful release would.
     for (int i = mClusters->rowCount() - 1; i >= 0; --i) {
         const auto cluster = mClusters->cluster(i);
         const auto touches = cluster->mTouches;
-        const bool affected = std::any_of(touches.begin(), touches.end(), [simulated](const auto &touch) {
-            return (touch.mFingerId < 0) == simulated;
-        });
-        if (affected)
-            emit clusterCanceled(cluster);
+        emit clusterCanceled(cluster);
         for (const auto &touch : touches) {
-            if ((touch.mFingerId < 0) != simulated)
-                continue;
             if (cluster->mTriggerable) {
                 cluster->mTriggerable = false;
                 emit triggerableChanged(false, cluster);
@@ -148,16 +102,6 @@ void DsQmlClusterManager::cancelTouches(bool simulated)
             parseTouch({touch.mFingerId, QEventPoint::Released, touch.mPoint});
         }
     }
-}
-
-void DsQmlClusterManager::mouseUngrabEvent()
-{
-    if (m_simulatedTouchCount > 0) {
-        cancelTouches(true);
-        m_simulatedTouchCount = 0;
-        setKeepMouseGrab(false);
-    }
-    QQuickItem::mouseUngrabEvent();
 }
 
 DsQmlTouchCluster* DsQmlClusterManager::closeToCluster(const QPointF& in_point)

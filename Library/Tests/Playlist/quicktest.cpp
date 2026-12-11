@@ -28,6 +28,7 @@
 #include <core/dsQmlApplicationEngine.h>
 #include <core/dsQmlEnvironment.h>
 #include <ui/dsQmlClusterManager.h>
+#include <ui/dsQmlMouseTouch.h>
 #include <settings/dsSettings.h>
 #include <particles/dsFluidParticleField.h>
 #include <particles/dsShaderParticleField.h>
@@ -81,6 +82,7 @@ class PlaylistTest : public QObject {
     } assetUrls;
     PlaylistEngine engine;
     QQuickWindow window;
+    dsqt::ui::DsQmlMouseTouch mouseTouch;
     std::unique_ptr<QQuickItem> view;
     bool pdfAvailable = false;
     QString pdfUnavailableReason;
@@ -1409,6 +1411,7 @@ private slots:
                  qPrintable(pdfUnavailableReason));
         if (qEnvironmentVariableIntValue("DSQT_TEST_REQUIRE_PDF") != 0)
             QVERIFY2(pdfAvailable, qPrintable(pdfUnavailableReason));
+        mouseTouch.setWindow(&window);
         window.resize(640, 480);
         if(!localDiagnosticOutput("DSQT_FLASH_DIR").isEmpty()) window.setColor(Qt::black);
         window.show();
@@ -1434,6 +1437,7 @@ private slots:
         )");
     }
     void cleanup() {
+        mouseTouch.cancel();
         // Virtual keyboards share the window's input context across test fixtures.
         window.contentItem()->forceActiveFocus();
         QGuiApplication::inputMethod()->hide();
@@ -2088,8 +2092,7 @@ private slots:
         evaluate("cancelMenu.updatePoint(Qt.point(cancelMenu.width/2+90,cancelMenu.height/2))");
         QCOMPARE(visualChild(view.get(),"hostVisual")->property("_clusterIndex").toInt(),0);
         if(simulated) {
-            auto manager=view->findChild<dsqt::ui::DsQmlClusterManager *>();
-            QVERIFY(manager); manager->ungrabMouse();
+            mouseTouch.cancel();
             QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,center+QPoint(90,0));
         } else {
             QTouchEvent cancel(QEvent::TouchCancel,touchDevice);
@@ -2422,10 +2425,30 @@ private slots:
         QVERIFY(overlay->x() > initial.x() + 20);
         QCOMPARE(view->property("underneath").toInt(), 0);
     }
+    void viewerStillPinches_data() {
+        QTest::addColumn<Qt::KeyboardModifiers>("modifiers");
+        QTest::newRow("touch") << Qt::KeyboardModifiers(Qt::NoModifier);
+        QTest::newRow("ctrl-mouse") << Qt::KeyboardModifiers(Qt::ControlModifier);
+        QTest::newRow("ctrl-shift-mouse") << Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier);
+    }
     void viewerStillPinches() {
+        QFETCH(Qt::KeyboardModifiers, modifiers);
         createInputScene(false); QVERIFY(view);
         auto overlay = visualChild(view.get(), "overlay"); QVERIFY(overlay);
         const auto initial = overlay->property("viewerWidth").toReal();
+        if (modifiers != Qt::NoModifier) {
+            // Keep both initial contacts inside the viewer, including doubled spacing.
+            const QPoint start(220,160);
+            QTest::mousePress(&window,Qt::LeftButton,modifiers,start);
+            for (int offset : {20,40,60,80}) {
+                QTest::mouseMove(&window,start-QPoint(offset,offset),20);
+                QTest::qWait(20);
+            }
+            QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,start-QPoint(80,80));
+            QVERIFY(overlay->property("viewerWidth").toReal()>initial);
+            QCOMPARE(view->property("underneath").toInt(),0);
+            return;
+        }
         auto sequence = QTest::touchEvent(&window, touchDevice, false);
         sequence.press(0, QPoint(260, 250), &window).press(1, QPoint(340, 250), &window).commit();
         for (int offset : {20, 40, 60}) {
@@ -3813,7 +3836,7 @@ search = "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher/content.
             for (int i=0; i<5; ++i) sequence.release(i,point+QPoint(i*10,0),&window);
             sequence.commit();
         } else {
-            manager->ungrabMouse();
+            mouseTouch.cancel();
             QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,point);
         }
         QCOMPARE(manager->clusters()->rowCount(),0);

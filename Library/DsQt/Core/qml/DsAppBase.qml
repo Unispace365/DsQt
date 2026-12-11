@@ -15,6 +15,21 @@ ApplicationWindow {
     visible: false // Will become visible once setup.
     color: "black"
 
+    property alias mouseTouchEnabled: mouseTouch.enabled
+    property alias mouseTouchIndicatorsVisible: mouseTouchOverlay.visible
+    DsMouseTouch {
+        id: mouseTouch
+        window: window
+    }
+
+    DsMouseTouchOverlay {
+        id: mouseTouchOverlay
+        parent: window.Overlay.overlay
+        anchors.fill: parent
+        z: 1000000
+        points: mouseTouch.touchPoints
+    }
+
     // Keep track of active changes.
     onActiveChanged: {
         if (active) {

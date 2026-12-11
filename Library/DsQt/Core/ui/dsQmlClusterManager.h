@@ -65,9 +65,6 @@ signals:
 
     void triggerTimeChanged();
 
-protected:
-    void mouseUngrabEvent() override;
-
 private:
     /*
      * Finds the nearest cluster or if no cluster is nearest returns a new cluster.
@@ -91,10 +88,8 @@ private:
     float m_triggerTime = 0.1f;
     // Once claimed, a cluster keeps its remaining fingers even below the activation count.
     QSet<int> m_claimedTouchIds;
-    int m_simulatedTouchCount = 0;
-    void updateSimulatedTouches(const QPointF &position, QEventPoint::State state);
     void claimTouchClusters(QTouchEvent *event);
-    void cancelTouches(bool simulated);
+    void cancelTouches();
 };
 }
 #endif // DSQMLCLUSTERMANAGER_H
