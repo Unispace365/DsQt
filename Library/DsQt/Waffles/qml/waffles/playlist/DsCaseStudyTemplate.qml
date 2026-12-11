@@ -95,7 +95,7 @@ DsTemplateFrame {
                     width: parent.width
                     text: root.currentText.record.headline || ""
                     font.family: root.fontFamily
-                    font.pixelSize: 62 * root.unit
+                    font.pixelSize: root.authoredFontSize(62 * root.unit)
                     font.weight: Font.Light
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
@@ -106,7 +106,7 @@ DsTemplateFrame {
                     text: root.currentText.record.sub_headline || ""
                     visible: text.length > 0
                     font.family: root.fontFamily
-                    font.pixelSize: 38 * root.unit
+                    font.pixelSize: root.authoredFontSize(38 * root.unit)
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                     color: DsTheme.surfaceText
@@ -115,7 +115,7 @@ DsTemplateFrame {
                     width: parent.width
                     text: root.currentText.record.body_text || ""
                     font.family: root.fontFamily
-                    font.pixelSize: 38 * root.unit
+                    font.pixelSize: root.authoredFontSize(38 * root.unit)
                     wrapMode: Text.Wrap
                     textFormat: Text.MarkdownText
                     color: DsTheme.surfaceText

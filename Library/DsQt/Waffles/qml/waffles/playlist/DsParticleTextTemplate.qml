@@ -13,6 +13,11 @@ Item {
     layer.textureSize: Qt.size(Math.max(1, Math.ceil(root.width * root._layerPixelScale)),
                                Math.max(1, Math.ceil(root.height * root._layerPixelScale)))
     property Item stage: null
+    property bool adjustFontSize: slide?.adjustFontSize === true
+    DsSizing { id: typography; baseSizing: root.stage?.sizing ?? null }
+    function authoredFontSize(size) {
+        return root.adjustFontSize ? typography.offsetFontSize(size) : size;
+    }
     property bool _ownsParticleFlow: false
     readonly property bool _sharedFlow: root.stage !== null && "particleBackground" in root.stage && root.stage.particleBackground !== null
         && "flowOwner" in root.stage.particleBackground
@@ -53,7 +58,7 @@ Item {
     property real swarmScale: particlesCfg.getFloat("swarmScale", 1.15)
     property font textFont: Qt.font({
         family: cfg.getString("fontFamily", "Roboto"),
-        pixelSize: cfg.getInt("fontPixelSize", 320),
+        pixelSize: root.authoredFontSize(cfg.getInt("fontPixelSize", 320)),
         weight: Font.Bold
     })
     readonly property real minimumHoldSeconds: (root._started ? root._activationDelaySeconds : root._effectiveFormationDelay)

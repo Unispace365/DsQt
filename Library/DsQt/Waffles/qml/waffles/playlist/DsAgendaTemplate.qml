@@ -33,7 +33,7 @@ DsTemplateFrame {
                 text: card.record.time_label || ""
                 textFormat: Text.PlainText
                 font.family: root.fontFamily
-                font.pixelSize: 64 * root.unit
+                font.pixelSize: root.authoredFontSize(64 * root.unit)
                 font.weight: Font.Light
                 color: DsTheme.surfaceText
                 horizontalAlignment: Text.AlignHCenter
@@ -48,7 +48,7 @@ DsTemplateFrame {
                 text: card.record.headline || ""
                 textFormat: Text.PlainText
                 font.family: root.fontFamily
-                font.pixelSize: 62 * root.unit
+                font.pixelSize: root.authoredFontSize(62 * root.unit)
                 color: DsTheme.surfaceText
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
@@ -74,7 +74,7 @@ DsTemplateFrame {
                         text: card.record.location || ""
                         textFormat: Text.PlainText
                         font.family: root.fontFamily
-                        font.pixelSize: 32 * root.unit
+                        font.pixelSize: root.authoredFontSize(32 * root.unit)
                         font.weight: Font.Light
                         color: DsTheme.surfaceText
                         wrapMode: Text.Wrap
@@ -84,7 +84,7 @@ DsTemplateFrame {
                         text: card.record.body_text || ""
                         textFormat: Text.MarkdownText
                         font.family: root.fontFamily
-                        font.pixelSize: 32 * root.unit
+                        font.pixelSize: root.authoredFontSize(32 * root.unit)
                         color: DsTheme.surfaceText
                         wrapMode: Text.Wrap
                     }
@@ -136,6 +136,7 @@ DsTemplateFrame {
             DsTemplateAssetPanel {
                 stage: root.stage
                 unit: root.unit
+                authoredFontSize: root.authoredFontSize
                 items: root._assetItems
                 onOpenRequested: item => root.openMedia(item)
                 onCloseRequested: root._assetItems = []

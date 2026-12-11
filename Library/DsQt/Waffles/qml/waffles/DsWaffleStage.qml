@@ -6,6 +6,23 @@ import Dsqt.Waffles
 
 Item {
     id: wafflesRoot
+    // Stage overrides replace global defaults; child contexts add relative adjustments.
+    readonly property DsSizing sizing: DsSizing {
+        id: stageSizing
+        uiScale: appSettings.getFloat("sizing.uiScale", DsTheme.uiScale)
+        fontScale: appSettings.getFloat("sizing.fontScale", DsTheme.fontScale)
+        fontSizeOffset: appSettings.getFloat("sizing.fontSizeOffset", DsTheme.fontSizeOffset)
+        compensateCanvasScale: appSettings.getBool("sizing.compensateCanvasScale", false)
+        metrics: appSettings.getObj("sizing.metrics", ({}))
+    }
+    property alias uiScale: stageSizing.uiScale
+    property alias fontScale: stageSizing.fontScale
+    property alias fontSizeOffset: stageSizing.fontSizeOffset
+    // Supplied by the host, excluding deliberate user zoom and OS device pixel ratio.
+    property alias canvasScale: stageSizing.canvasScale
+    property alias compensateCanvasScale: stageSizing.compensateCanvasScale
+    property alias sizingMetrics: stageSizing.metrics
+
     property Component launcher: Component {
         DsTestLauncher {}
     }
@@ -106,6 +123,14 @@ Item {
     property var _activePlaylist: null
     // The presentation controller bound to the active playlist, or null.
     property var _activePresentationController: null
+    readonly property bool canShowPresentationController: activePlaylist !== null && !activePlaylist.ambient
+        && !ambientShown && !whiteboardShown && presentationController !== null
+    Shortcut {
+        sequence: "Ctrl+Shift+P"
+        autoRepeat: false
+        enabled: wafflesRoot.visible && wafflesRoot.canShowPresentationController
+        onActivated: wafflesRoot.togglePresentationController()
+    }
     // Templates request destinations; the app resolves them without coupling Waffles to Bridge.
     signal playlistRequested(var target)
     signal contentRequested(var target)
@@ -244,6 +269,7 @@ Item {
     // everything; the launcher gates its own docked keyboard off while this is shown so only one
     // InputPanel is active at a time.
     property bool floatingKeyboardShown: false
+    property bool _keyboardPanelRegistered: false
 
     // --- Glass / blurred-backdrop config (defaults from DsTheme tokens; per-viewer overridable) ---
     property bool glassEnabled: true
@@ -496,10 +522,13 @@ Item {
             id: floatingKbLoader
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 80
+            anchors.bottomMargin: wafflesRoot.sizing.metric("keyboardFloatingBottomMargin", 80)
             active: wafflesRoot.floatingKeyboardShown
             sourceComponent: Component {
                 DsFloatingKeyboard {
+                    stage: wafflesRoot
+                    baseSizing: wafflesRoot.sizing
+                    maximumWidth: wafflesRoot.width
                     onCloseRequested: wafflesRoot.floatingKeyboardShown = false
                 }
             }
@@ -513,6 +542,11 @@ Item {
         z: 100
         active: false
         sourceComponent: wafflesRoot.whiteboard
+        onLoaded: {
+            const board = wafflesRoot.activeWhiteboard;
+            if (board)
+                board.baseSizing = Qt.binding(() => wafflesRoot.sizing);
+        }
     }
 
     Rectangle {
@@ -570,11 +604,13 @@ Item {
         objectName: "launcherButton"
         anchors.left: parent.left
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 48
-        anchors.bottomMargin: 48
-        width: 80
-        height: 80
-        radius: 14
+        anchors.leftMargin: wafflesRoot.sizing.metric("launcherButtonLeftMargin", 48)
+        anchors.bottomMargin: wafflesRoot.sizing.metric("launcherButtonBottomMargin", 48)
+        width: Math.max(wafflesRoot.sizing.metric("launcherButtonSize", 80),
+            wafflesRoot.sizing.metric("launcherButtonMinimumSize", 44),
+            launcherFabIcon.width + 2 * wafflesRoot.sizing.metric("launcherButtonPadding", 12))
+        height: width
+        radius: wafflesRoot.sizing.metric("launcherButtonRadius", 14)
         z: 10  // above every predefined layer (max z=5)
         color: DsTheme.surfaceVariant
         border.color: DsTheme.stroke
@@ -601,9 +637,10 @@ Item {
         }
 
         VectorImage {
+            id: launcherFabIcon
             anchors.centerIn: parent
-            width: 36
-            height: 36
+            width: wafflesRoot.sizing.metric("launcherButtonIconSize", 36)
+            height: width
             source: wafflesRoot.launcherButtonIcon
             preferredRendererType: VectorImage.CurveRenderer
             layer.enabled: true
@@ -1270,24 +1307,6 @@ Item {
             });
         wafflesRoot._activePlaylist = inst;
 
-        // Show the presentation controller ONLY for interactive playlists (a presentation). Ambient
-        // playlists are a hands-off attract loop — no controller. Hosted on modal1 (above the viewer
-        // layer) so it stays visible/usable; closing it closes the playlist.
-        if (!p.ambient) {
-            let pcLayer = wafflesRoot.getLayer("modal1") || layer;
-            let pc = wafflesRoot.presentationController.createObject(pcLayer, {
-                "playlist": inst
-            });
-            if (pc) {
-                if (pc.closeRequested)
-                    pc.closeRequested.connect(() => {
-                        wafflesRoot.closePlaylist();
-                    });
-                pc.shown = true;                                     // fades in via its opacity Behavior
-                wafflesRoot._activePresentationController = pc;
-            }
-        }
-
         // Retire the previous playlist: fade its controller out, keep the viewer opaque under the
         // fading-in new one, then destroy both once the crossfade has covered them.
         if (oldController) {
@@ -1299,6 +1318,37 @@ Item {
         }
         wafflesRoot.playlistOpened(p.playlistItem, p.ambient);
         return inst;
+    }
+
+    function showPresentationController() {
+        if (!wafflesRoot.canShowPresentationController)
+            return null;
+        const playlist = wafflesRoot.activePlaylist;
+        let controller = wafflesRoot._activePresentationController;
+        if (!controller) {
+            const layer = wafflesRoot.getLayer("modal1") || wafflesRoot.getLayer("presentation");
+            controller = wafflesRoot.presentationController.createObject(layer, {playlist: playlist});
+            if (!controller)
+                return null;
+            if ("baseSizing" in controller)
+                controller.baseSizing = wafflesRoot.sizing;
+            if (controller.closeRequested)
+                controller.closeRequested.connect(() => {
+                    if (wafflesRoot.activePlaylist === playlist)
+                        wafflesRoot.closePlaylist();
+                });
+            wafflesRoot._activePresentationController = controller;
+        }
+        controller.shown = true;
+        return controller;
+    }
+
+    function togglePresentationController() {
+        const controller = wafflesRoot._activePresentationController;
+        if (controller && controller.shown)
+            controller.shown = false;
+        else
+            wafflesRoot.showPresentationController();
     }
 
     function closePlaylist() {

@@ -211,6 +211,19 @@ ApplicationWindow {
     /// in this file; the controls window performs its own type check at runtime.
     property var touchFilterForDebug: null
 
+    // Optional module-provided window, kept independent of the fitted application canvas.
+    property Component sizingDebugView: null
+    property bool sizingDebugVisible: false
+    Loader {
+        id: sizingDebugLoader
+        active: window.sizingDebugVisible && window.sizingDebugView !== null
+        sourceComponent: window.sizingDebugView
+    }
+    Connections {
+        target: sizingDebugLoader.item
+        function onClosing(close) { Qt.callLater(() => { window.sizingDebugVisible = false; }); }
+    }
+
     /// Setup the window after construction.
     Component.onCompleted: {
         // Load the content browser helper dynamically from the (optional) Bridge
@@ -262,6 +275,9 @@ ApplicationWindow {
         id: windowMenuBar
         palette: window.palette
         visible: false
+        sizingDebugAvailable: window.sizingDebugView !== null
+        sizingDebugChecked: window.sizingDebugVisible
+        onSizingDebugTriggered: checked => { window.sizingDebugVisible = checked; }
 
         property DsTextFileViewer appLogWindow: null
         onLogsApplicationTriggered: (isChecked) => {

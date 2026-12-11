@@ -7,6 +7,7 @@ DsTemplateCard {
     id: root
     property var items: []
     property real unit: 1
+    property var authoredFontSize: size => size
     signal openRequested(var item)
     signal closeRequested
     radius: 55 * unit
@@ -26,6 +27,7 @@ DsTemplateCard {
             height: width
             item: modelData
             unit: root.unit
+            authoredFontSize: root.authoredFontSize
             captionVisible: false
             onClicked: root.openRequested(modelData)
         }

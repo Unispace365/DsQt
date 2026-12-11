@@ -75,6 +75,7 @@ DsTemplateFrame {
             stage: root.stage
             unit: root.unit
             fontFamily: root.fontFamily
+            authoredFontSize: root.authoredFontSize
             width: carousel.cardWidth
             height: carousel.cardHeight
             scale: PathView.cardScale === undefined ? 1 : PathView.cardScale
@@ -124,7 +125,7 @@ DsTemplateFrame {
             anchors.verticalCenter: parent.verticalCenter
             text: qsTr("%1 / %2").arg(carousel.count ? carousel.currentIndex + 1 : 0).arg(carousel.count)
             color: DsTheme.surfaceText
-            font.pixelSize: 30 * root.unit
+            font.pixelSize: root.authoredFontSize(30 * root.unit)
         }
     }
 }

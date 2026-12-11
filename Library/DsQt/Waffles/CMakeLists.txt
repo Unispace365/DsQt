@@ -75,6 +75,8 @@ qt_add_qml_module(Waffles
         qml/waffles/DsContentState.qml
         qml/waffles/DsGlassBackground.qml
         qml/waffles/DsTheme.qml
+        qml/waffles/DsSizing.qml
+        qml/waffles/DsSizingDebugWindow.qml
         qml/waffles/DsViewer.qml
         qml/waffles/DsWaffleStage.qml
         qml/waffles/media_viewer/DsControlSet.qml

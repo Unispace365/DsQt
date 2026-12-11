@@ -2160,31 +2160,43 @@ private slots:
             for(auto child:item->childItems()) collect(child);
         };
         collect(view.get());
-        QCOMPARE(icons.size(),9);
+        QCOMPARE(icons.size(),8);
         for(auto icon:icons) {
             QTRY_COMPARE(icon->property("status").toInt(),1);
             QVERIFY(icon->property("source").toUrl().toString().startsWith("qrc:/qt/qml/Dsqt/Waffles/"));
         }
-        for(const QString &name:{"close.svg","close_pressed.svg","quickMenuSelectionArrowwt.svg"})
-            QVERIFY(QFile::exists(":/qt/qml/Dsqt/Core/res/quick_menu/"+name));
+        for(const QString &name:{"close.svg","close_pressed.svg","quickMenuSelectionArrowwt.svg"}) {
+            const QString path = ":/qt/qml/Dsqt/Core/res/quick_menu/" + name;
+            QVERIFY(QFile::exists(path));
+            QVERIFY2(!QImage(path).isNull(), qPrintable("Bundled SVG must decode: " + path));
+        }
+        auto close = visualChild(view.get(), "quickMenuCloseButton"); QVERIFY(close);
+        auto up = visualChild(view.get(), "quickMenuCloseIcon"); QVERIFY(up);
+        auto down = visualChild(view.get(), "quickMenuClosePressedIcon"); QVERIFY(down);
+        QCOMPARE(close->width(), 72.0);
+        QCOMPARE(up->width(), 40.0);
+        QTRY_COMPARE(up->property("status").toInt(), 1);
+        QTRY_COMPARE(down->property("status").toInt(), 1);
         const auto snapshot=localDiagnosticOutput("DSQT_MENU_INTEGRATION_SNAPSHOT");
         if(!snapshot.isEmpty()) {
             QTest::qWait(650);
             QVERIFY(window.grabWindow().save(snapshot));
         }
+        evaluate("view.menu.closeButtonSize = 88; view.menu.closeIconSize = 48");
+        QTRY_COMPARE(close->width(), 88.0);
+        QCOMPARE(up->width(), 48.0);
     }
 
     void waffleMenuStandardAndCustomActions() {
         createWaffleMenuScene(); QVERIFY(view);
-        QCOMPARE(evaluate("view.menu.model.length").toInt(),9);
+        QCOMPARE(evaluate("view.menu.model.length").toInt(),8);
         QVERIFY(evaluate("view.stage.activeLauncher !== null").toBool());
+        QVERIFY(evaluate("view.menu.model.every(e=>e.action!=='content' && e.action!=='presentation_controller')").toBool());
         QVERIFY(!evaluate("view.menu.model.find(e=>e.action==='forward').available").toBool());
         QVERIFY(!evaluate("view.menu.model.find(e=>e.action==='arrange').available").toBool());
-        evaluate("menuAction('content')");
-        QCOMPARE(evaluate("view.stage.activeLauncher.viewMode").toString(),QString("content"));
-        QVERIFY(evaluate("view.stage.activeLauncher.shown").toBool());
         evaluate("menuAction('asset_browsing')");
         QCOMPARE(evaluate("view.stage.activeLauncher.viewMode").toString(),QString("search"));
+        QVERIFY(evaluate("view.stage.activeLauncher.shown").toBool());
         evaluate("menuAction('ambient')");
         QCOMPARE(view->property("ambientRequests").toInt(),1);
         evaluate(R"(
@@ -2211,6 +2223,41 @@ private slots:
         QVERIFY(!evaluate("view.menu.enabled").toBool());
         evaluate("view.stage.closeWhiteboard()");
         QVERIFY(evaluate("view.menu.enabled").toBool());
+    }
+
+    void waffleMenuPresentationController_data() { stageSelectsCustomViewerByStackingOrder_data(); }
+    void waffleMenuPresentationController() {
+        QFETCH(bool, touch);
+        createWaffleMenuScene();
+        QVERIFY(view);
+        evaluate("view.menu.openAt(Qt.point(320,240))");
+        QTRY_VERIFY(evaluate("view.menu.mouseMenu !== null").toBool());
+        evaluate("view.stage.openPlaylist({slides:[{uid:'presentation'}], ambient:false})");
+        QTRY_VERIFY(evaluate("view.menu.mouseMenu === null").toBool());
+        QCOMPARE(evaluate("view.menu.model.length").toInt(), 9);
+        QCOMPARE(evaluate("view.menu.model[0].action").toString(), QString("presentation_controller"));
+        QVERIFY(!visualChild(view.get(), "presentationController"));
+        auto selectPresentationController = [&] {
+            evaluate("view.menu.openAt(Qt.point(320,240))");
+            QTRY_VERIFY(evaluate("view.menu.mouseMenu?.fullyOpen === true").toBool());
+            auto label = visualChild(view.get(), "quickMenuLabelText");
+            QVERIFY(label);
+            QCOMPARE(label->property("text").toString(), QString("Presentation Controller"));
+            auto icon = visualChild(view.get(), "quickMenuLabelIcon");
+            QVERIFY(icon);
+            QTRY_COMPARE(icon->property("status").toInt(), 1);
+            clickAt(centerOf(label), touch);
+            QTRY_VERIFY(evaluate("view.menu.mouseMenu === null").toBool());
+        };
+        selectPresentationController();
+        QTRY_VERIFY(evaluate("view.stage._activePresentationController?.shown === true").toBool());
+        selectPresentationController();
+        QTRY_VERIFY(evaluate("view.stage._activePresentationController?.shown === false").toBool());
+        QCOMPARE(evaluate("view.stage.activePlaylist.currentSlide.uid").toString(), QString("presentation"));
+        evaluate("view.stage.closePlaylist()");
+        QCOMPARE(evaluate("view.menu.model.length").toInt(), 8);
+        evaluate("view.stage.openPlaylist({slides:[{uid:'ambient'}], ambient:true})");
+        QVERIFY(evaluate("view.menu.model.every(e=>e.action!=='presentation_controller')").toBool());
     }
 
     void waffleMenuStageOperations() {
@@ -2365,16 +2412,22 @@ private slots:
 
     void menuCloseDoesNotClickThrough_data() {
         QTest::addColumn<bool>("touch");
-        QTest::newRow("mouse") << false;
-        QTest::newRow("touch") << true;
+        QTest::addColumn<int>("offset");
+        QTest::newRow("mouse-center") << false << 0;
+        QTest::newRow("touch-center") << true << 0;
+        QTest::newRow("mouse-target-edge") << false << 30;
+        QTest::newRow("touch-target-edge") << true << 30;
     }
     void menuCloseDoesNotClickThrough() {
-        QFETCH(bool, touch);
+        QFETCH(bool, touch); QFETCH(int, offset);
         createInputScene(true); QVERIFY(view);
         auto overlay = visualChild(view.get(), "overlay"); QVERIFY(overlay);
         auto close = visualChild(overlay, "quickMenuCloseButton"); QVERIFY(close);
-        QVERIFY(close->width() > 0 && close->height() > 0);
-        clickAt(close->mapToScene(QPointF(close->width()/2, close->height()/2)).toPoint(), touch);
+        QCOMPARE(close->width(), 72.0);
+        QCOMPARE(close->height(), 72.0);
+        auto icon = visualChild(close, "quickMenuCloseIcon"); QVERIFY(icon);
+        QTRY_COMPARE(icon->property("status").toInt(), 1);
+        clickAt(close->mapToScene(QPointF(close->width()/2 + offset, close->height()/2)).toPoint(), touch);
         QCOMPARE(overlay->property("state").toString(), "Off");
         QCOMPARE(view->property("underneath").toInt(), 0);
     }

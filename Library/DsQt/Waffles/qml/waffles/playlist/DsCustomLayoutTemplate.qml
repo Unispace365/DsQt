@@ -7,6 +7,11 @@ Item {
     id: root
     property var slide: null
     property Item stage: null
+    property bool adjustFontSize: slide?.adjustFontSize === true
+    DsSizing { id: typography; baseSizing: root.stage?.sizing ?? null }
+    function authoredFontSize(size) {
+        return root.adjustFontSize ? typography.offsetFontSize(size) : size;
+    }
     property bool managesStageViewers: true
     property int slideChangeDuration: 500
     property bool active: true
@@ -185,7 +190,7 @@ Item {
                 text: root.layout ? root.layout.tagline : ""
                 visible: text.length > 0
                 font.family: "Roboto"
-                font.pixelSize: Math.max(12, canvas.height * 0.021)
+                font.pixelSize: root.authoredFontSize(Math.max(12, canvas.height * 0.021))
                 font.letterSpacing: 2
                 color: DsTheme.accent
                 textFormat: Text.PlainText
@@ -195,7 +200,7 @@ Item {
                 width: parent.width
                 text: root.layout ? root.layout.headline : ""
                 font.family: "Roboto"
-                font.pixelSize: Math.max(22, canvas.height * 0.057)
+                font.pixelSize: root.authoredFontSize(Math.max(22, canvas.height * 0.057))
                 font.weight: Font.Medium
                 color: DsTheme.surfaceText
                 textFormat: Text.PlainText
@@ -206,7 +211,7 @@ Item {
                 text: root.layout ? root.layout.subHeadline : ""
                 visible: text.length > 0
                 font.family: "Roboto"
-                font.pixelSize: Math.max(14, canvas.height * 0.025)
+                font.pixelSize: root.authoredFontSize(Math.max(14, canvas.height * 0.025))
                 color: DsTheme.surfaceText
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

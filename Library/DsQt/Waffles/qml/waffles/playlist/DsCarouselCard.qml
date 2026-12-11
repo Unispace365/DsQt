@@ -9,6 +9,7 @@ DsTemplateCard {
     required property var item
     property real unit: 1
     property string fontFamily: "Roboto"
+    property var authoredFontSize: size => size
     property bool assetsOpen: false
     signal mediaRequested(var item)
     radius: 65 * unit
@@ -50,7 +51,7 @@ DsTemplateCard {
                 width: parent.width
                 text: root.record.headline || root.record.card_headline || ""
                 font.family: root.fontFamily
-                font.pixelSize: 34 * root.unit
+                font.pixelSize: root.authoredFontSize(34 * root.unit)
                 font.bold: true
                 color: DsTheme.accent
                 wrapMode: Text.Wrap
@@ -62,7 +63,7 @@ DsTemplateCard {
                 width: parent.width
                 text: root.record.sub_headline || ""
                 font.family: root.fontFamily
-                font.pixelSize: 32 * root.unit
+                font.pixelSize: root.authoredFontSize(32 * root.unit)
                 color: DsTheme.surfaceText
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
@@ -71,7 +72,7 @@ DsTemplateCard {
                 width: parent.width
                 text: root.record.carousel_card_body || root.record.card_body || ""
                 font.family: root.fontFamily
-                font.pixelSize: 32 * root.unit
+                font.pixelSize: root.authoredFontSize(32 * root.unit)
                 color: DsTheme.surfaceText
                 wrapMode: Text.Wrap
                 textFormat: Text.MarkdownText
@@ -106,6 +107,7 @@ DsTemplateCard {
             DsTemplateAssetPanel {
                 stage: root.stage
                 unit: root.unit
+                authoredFontSize: root.authoredFontSize
                 items: root.item.assets || []
                 onOpenRequested: item => root.mediaRequested(item)
                 onCloseRequested: root.assetsOpen = false

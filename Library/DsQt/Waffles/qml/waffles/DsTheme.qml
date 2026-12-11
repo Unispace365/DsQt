@@ -72,9 +72,9 @@ QtObject {
     // feed uiScale into the fit canvas (preferredWidth/Height) or you double-scale.
     // NOT scaled: media content (sizes to its own aspect / [waffles.viewer]) and glass blur (a
     // perceptual effect, not a metric).
-    // Auto-seeding from screen PPI can be layered later via the stage (an Item, so it can read
-    // Screen.pixelDensity); PPI from external displays/walls is unreliable, so an explicit
-    // per-screen value is preferred regardless.
+    // Stage-aware components use DsSizing instead; dp() remains the legacy geometry helper.
     property real uiScale: _s.getFloat("uiScale", 1.0)
+    property real fontScale: _s.getFloat("fontScale", 1.0)
+    property real fontSizeOffset: _s.getFloat("fontSizeOffset", 0.0)
     function dp(px) { return Math.round(px * theme.uiScale); }
 }

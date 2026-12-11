@@ -10,6 +10,11 @@ Item {
     property bool paused: false
     property bool playbackSuspended: false
     property Item stage: null
+    property bool adjustFontSize: slide?.adjustFontSize === true
+    DsSizing { id: typography; baseSizing: root.stage?.sizing ?? null }
+    function authoredFontSize(size) {
+        return root.adjustFontSize ? typography.offsetFontSize(size) : size;
+    }
     property bool headerVisible: true
     property real headerZ: 0
     property real headerLeft: root.width * .04
@@ -81,7 +86,7 @@ Item {
             text: root.templateData.headline || root.record.headline || ""
             color: DsTheme.surfaceText
             font.family: root.fontFamily
-            font.pixelSize: root.headlinePixelSize
+            font.pixelSize: root.authoredFontSize(root.headlinePixelSize)
             font.weight: root.headlineWeight
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -93,7 +98,7 @@ Item {
             visible: text.length > 0
             color: DsTheme.surfaceText
             font.family: root.fontFamily
-            font.pixelSize: root.subheadlinePixelSize
+            font.pixelSize: root.authoredFontSize(root.subheadlinePixelSize)
             font.weight: Font.Medium
             elide: Text.ElideRight
             textFormat: Text.PlainText

@@ -10,6 +10,7 @@ Item {
     property Item stage: null
     property real unit: 1
     property string fontFamily: "Roboto"
+    property var authoredFontSize: size => size
     property bool flipped: false
     signal mediaRequested(var item)
     readonly property var record: item.record || ({})
@@ -68,7 +69,7 @@ Item {
                 text: root.record.card_headline || root.item.title || ""
                 color: DsTheme.surfaceText
                 font.family: root.fontFamily
-                font.pixelSize: 64 * root.unit
+                font.pixelSize: root.authoredFontSize(64 * root.unit)
                 font.weight: Font.Light
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -149,7 +150,7 @@ Item {
                     textFormat: Text.MarkdownText
                     color: DsTheme.surfaceText
                     font.family: root.fontFamily
-                    font.pixelSize: 31 * root.unit
+                    font.pixelSize: root.authoredFontSize(31 * root.unit)
                     wrapMode: Text.Wrap
                 }
                 ScrollBar.vertical: ScrollBar {}
@@ -167,7 +168,7 @@ Item {
                     text: root.record.headline || root.record.card_headline || ""
                     color: DsTheme.surfaceText
                     font.family: root.fontFamily
-                    font.pixelSize: 36 * root.unit
+                    font.pixelSize: root.authoredFontSize(36 * root.unit)
                     font.bold: true
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
@@ -179,7 +180,7 @@ Item {
                     text: root.record.sub_headline || ""
                     color: DsTheme.surfaceText
                     font.family: root.fontFamily
-                    font.pixelSize: 27 * root.unit
+                    font.pixelSize: root.authoredFontSize(27 * root.unit)
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
                     elide: Text.ElideRight

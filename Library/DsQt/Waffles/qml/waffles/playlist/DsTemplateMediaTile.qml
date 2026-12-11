@@ -11,6 +11,7 @@ Button {
     property bool captionVisible: true
     property real unit: 1
     property string fontFamily: "Roboto"
+    property var authoredFontSize: size => size
     readonly property string thumbnail: item ? item.thumbnail || "" : ""
     padding: 0
     Accessible.name: item ? item.title || qsTr("Open media") : qsTr("Open media")
@@ -42,7 +43,7 @@ Button {
                 visible: !root.thumbnail
                 text: root.item && root.item.media ? String(root.item.media.type || "").toUpperCase() : qsTr("Media")
                 color: DsTheme.surfaceText
-                font.pixelSize: 36 * root.unit
+                font.pixelSize: root.authoredFontSize(36 * root.unit)
             }
         }
         Text {
@@ -51,7 +52,7 @@ Button {
             visible: root.captionVisible
             text: root.item ? root.item.title || "" : ""
             font.family: root.fontFamily
-            font.pixelSize: 32 * root.unit
+            font.pixelSize: root.authoredFontSize(32 * root.unit)
             color: DsTheme.surfaceText
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap

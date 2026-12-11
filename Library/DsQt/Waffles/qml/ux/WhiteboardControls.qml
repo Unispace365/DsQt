@@ -7,14 +7,21 @@ DsControlSet {
     id: toolbar
     objectName: "whiteboardToolbar"
     edge: DsControlSet.RightInner
-    offset: Math.min(DsTheme.dp(32), Math.max(0, (board ? board.width : width) - width))
-    implicitWidth: DsTheme.dp(1221)
-    implicitHeight: 102 * panel.scale
+    offset: Math.min(metric("whiteboardEdgeMargin", 32), Math.max(0, (board ? board.width : width) - width))
+    implicitWidth: tools.width + endControlsWidth + panelPadding * 2
+    implicitHeight: controlHeight + panelPadding * 2
     readonly property DsWhiteboard board: signalObject as DsWhiteboard
     property var strokeSizes: [6, 18, 36]
     property var colors: ["#000000", "#ffffff", "#8f51f3", "#0fffa7",
                           "#0fbfff", "#ff3b0f", "#ff7b0f", "#ffd30f"]
     readonly property string iconRoot: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/whiteboard/"
+    readonly property real panelPadding: metric("whiteboardPanelPadding", 16)
+    readonly property real panelRadius: metric("whiteboardPanelRadius", 20)
+    readonly property real toolSpacing: metric("whiteboardToolSpacing", 12)
+    readonly property real minimumTarget: metric("whiteboardMinimumTarget", 44)
+    readonly property real endControlsWidth: moveHandle.width + closeButton.width + toolSpacing * 2
+    readonly property real controlHeight: Math.max(tools.height, moveHandle.height, closeButton.height)
+    readonly property bool pinEnds: width >= endControlsWidth + panelPadding * 2 + controlHeight
 
     // Move through the host's offsets so its placement bindings stay intact.
     function moveTo(nextX, nextY) {
@@ -35,26 +42,46 @@ DsControlSet {
         id: button
         property string glyph: ""
         property bool selected: false
-        property real cornerRadius: 16
+        property string metricRole: ""
+        property real defaultSize: 58
+        property real defaultIconSize: 40
+        property real decorationSize: glyph ? toolbar.metric("whiteboard" + metricRole + "IconSize",
+            toolbar.metricValue("whiteboardIconSize", defaultIconSize)) : 0
+        property real cornerRadius: toolbar.metric("whiteboardButtonRadius", 16)
         property bool flatBackground: false
-        width: 58
-        height: 58
+        width: Math.max(toolbar.minimumTarget, toolbar.metric("whiteboard" + metricRole + "ButtonSize",
+            toolbar.metricValue("whiteboardButtonSize", defaultSize)),
+            decorationSize + 2 * toolbar.metric("whiteboardButtonPadding", 4))
+        height: width
         padding: 0
+        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
         Accessible.name: text
-        ToolTip.visible: hovered
-        ToolTip.text: text
+        ToolTip {
+            visible: button.hovered
+            text: button.text
+            delay: 500
+            font.pixelSize: toolbar.fontMetric("whiteboardTooltipFontSize", 14)
+        }
+        onActiveFocusChanged: if (activeFocus && viewport
+            && !(toolbar.pinEnds && (button === moveHandle || button === closeButton))) {
+            const left = button.mapToItem(viewport.contentItem, 0, 0).x;
+            if (left < viewport.contentX)
+                viewport.contentX = left;
+            else if (left + width > viewport.contentX + viewport.width)
+                viewport.contentX = Math.min(left, left + width - viewport.width);
+        }
         onClicked: toolbar.interacted()
         background: Rectangle {
             radius: button.cornerRadius
             color: button.selected || button.down ? DsTheme.accent
                  : button.flatBackground ? "transparent" : DsTheme.surfaceVariant
-            border.width: button.activeFocus ? 2 : 0
+            border.width: button.activeFocus ? toolbar.metric("whiteboardFocusBorderWidth", 2) : 0
             border.color: DsTheme.surfaceText
         }
         contentItem: Item {
             Image {
                 anchors.centerIn: parent
-                width: button.glyph === "close" ? 20 : 40
+                width: button.decorationSize
                 height: width
                 sourceSize: Qt.size(width, height)
                 source: button.glyph ? toolbar.iconRoot + button.glyph + ".svg" : ""
@@ -63,54 +90,57 @@ DsControlSet {
         }
     }
 
-    MultiPointTouchArea {
+    Item {
         id: panel
-        mouseEnabled: false
-        onGestureStarted: gesture => { if (gesture.touchPoints.length > 1) gesture.grab() }
-        width: 1221
-        height: 102
-        scale: Math.min(DsTheme.uiScale, toolbar.width / width)
-        transformOrigin: Item.TopLeft
+        anchors.fill: parent
 
         DsGlassBackground {
-            width: 1206
-            height: 102
+            anchors.fill: parent
             source: toolbar.board?.captureItem ?? null
             viewerItem: toolbar.board
-            refresh: toolbar.x + toolbar.y + panel.scale
-            topLeftRadius: 20
-            topRightRadius: 20
-            bottomLeftRadius: 20
-            bottomRightRadius: 20
+            refresh: toolbar.x + toolbar.y
+            topLeftRadius: toolbar.panelRadius
+            topRightRadius: toolbar.panelRadius
+            bottomLeftRadius: toolbar.panelRadius
+            bottomRightRadius: toolbar.panelRadius
             tint: DsTheme.surface
             tintOpacity: DsTheme.glassTintOpacity
             fallbackColor: DsTheme.scrim
             borderColor: DsTheme.stroke
-            borderWidth: 1
+            borderWidth: toolbar.metric("whiteboardPanelBorderWidth", 1)
         }
-        // Consume gaps in the toolbar so a press between buttons does not draw.
-        MouseArea { width: 1206; height: 102; acceptedButtons: Qt.AllButtons }
         ToolButton {
             id: moveHandle
             objectName: "whiteboardDragHandle"
-            x: 12; y: 22
+            metricRole: "Move"
+            parent: toolbar.pinEnds ? panel : moveSlot
+            x: toolbar.pinEnds ? toolbar.panelPadding : 0
+            decorationSize: toolbar.metric("whiteboardHandleDotSize", 5) * 3
+                + toolbar.metric("whiteboardHandleDotSpacing", 5) * 2
             text: qsTr("Move whiteboard toolbar")
             down: moveDrag.active
             HoverHandler { cursorShape: Qt.OpenHandCursor }
             contentItem: Item {
                 Grid {
                     anchors.centerIn: parent
-                    columns: 2; spacing: 5
+                    columns: 2
+                    spacing: toolbar.metric("whiteboardHandleDotSpacing", 5)
                     Repeater {
                         model: 6
-                        Rectangle { width: 5; height: 5; radius: 2.5; color: DsTheme.surfaceText }
+                        Rectangle {
+                            width: toolbar.metric("whiteboardHandleDotSize", 5)
+                            height: width
+                            radius: width / 2
+                            color: DsTheme.surfaceText
+                        }
                     }
                 }
             }
-            Keys.onLeftPressed: toolbar.moveTo(toolbar.x - DsTheme.dp(20), toolbar.y)
-            Keys.onRightPressed: toolbar.moveTo(toolbar.x + DsTheme.dp(20), toolbar.y)
-            Keys.onUpPressed: toolbar.moveTo(toolbar.x, toolbar.y - DsTheme.dp(20))
-            Keys.onDownPressed: toolbar.moveTo(toolbar.x, toolbar.y + DsTheme.dp(20))
+            readonly property real keyStep: toolbar.metric("whiteboardMoveStep", 20)
+            Keys.onLeftPressed: toolbar.moveTo(toolbar.x - keyStep, toolbar.y)
+            Keys.onRightPressed: toolbar.moveTo(toolbar.x + keyStep, toolbar.y)
+            Keys.onUpPressed: toolbar.moveTo(toolbar.x, toolbar.y - keyStep)
+            Keys.onDownPressed: toolbar.moveTo(toolbar.x, toolbar.y + keyStep)
             DragHandler {
                 id: moveDrag
                 target: null
@@ -130,117 +160,184 @@ DsControlSet {
                 }
             }
         }
-        Item {
-            x: 80
-            width: 1141; height: 102
+        Flickable {
+            id: viewport
+            objectName: "whiteboardToolsViewport"
+            x: toolbar.panelPadding + (toolbar.pinEnds ? moveHandle.width + toolbar.toolSpacing : 0)
+            width: Math.max(1, panel.width - toolbar.panelPadding * 2
+                - (toolbar.pinEnds ? toolbar.endControlsWidth : 0))
+            height: panel.height
+            contentWidth: scrollRow.width
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentWidth > width
+            clip: true
+            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
             Row {
-                x: 22; y: 23; spacing: 22
-                ToolButton {
-                    objectName: "penButton"
-                    text: qsTr("Pen"); glyph: "pen"
-                    selected: toolbar.board?.tool === DsWhiteboardTool.Pen
-                    onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Pen
+                id: scrollRow
+                width: implicitWidth
+                height: viewport.height
+                spacing: toolbar.toolSpacing
+                Item {
+                    id: moveSlot
+                    visible: !toolbar.pinEnds
+                    width: moveHandle.width
+                    height: scrollRow.height
                 }
-                ToolButton {
-                    objectName: "highlighterButton"
-                    text: qsTr("Highlighter"); glyph: "highlighter"
-                    selected: toolbar.board?.tool === DsWhiteboardTool.Highlighter
-                    onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Highlighter
-                }
-                ToolButton {
-                    objectName: "eraserButton"
-                    text: qsTr("Eraser"); glyph: "eraser"
-                    selected: toolbar.board?.tool === DsWhiteboardTool.Eraser
-                    onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Eraser
-                }
-            }
-            Row {
-                x: 271; y: 31; spacing: 10
-                Repeater {
-                    model: toolbar.strokeSizes
+                Row {
+                    id: tools
+                    width: implicitWidth
+                    height: implicitHeight
+                    anchors.verticalCenter: scrollRow.verticalCenter
+                    spacing: toolbar.toolSpacing
                     ToolButton {
-                        id: sizeButton
-                        required property int index
-                        required property real modelData
-                        width: 40; height: 40; cornerRadius: 10
-                        text: qsTr("Stroke size %1").arg(modelData)
-                        selected: toolbar.board?.strokeWidth === modelData
-                        onClicked: if (toolbar.board) toolbar.board.strokeWidth = modelData
-                        contentItem: Item {
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: [11, 17, 27][Math.min(sizeButton.index, 2)]
-                                height: width
-                                radius: width / 2
-                                color: DsTheme.surfaceText
+                        objectName: "penButton"
+                        metricRole: "Pen"
+                        text: qsTr("Pen"); glyph: "pen"
+                        selected: toolbar.board?.tool === DsWhiteboardTool.Pen
+                        onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Pen
+                    }
+                    ToolButton {
+                        objectName: "highlighterButton"
+                        metricRole: "Highlighter"
+                        text: qsTr("Highlighter"); glyph: "highlighter"
+                        selected: toolbar.board?.tool === DsWhiteboardTool.Highlighter
+                        onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Highlighter
+                    }
+                    ToolButton {
+                        objectName: "eraserButton"
+                        metricRole: "Eraser"
+                        text: qsTr("Eraser"); glyph: "eraser"
+                        selected: toolbar.board?.tool === DsWhiteboardTool.Eraser
+                        onClicked: if (toolbar.board) toolbar.board.tool = DsWhiteboardTool.Eraser
+                    }
+                    Row {
+                        anchors.verticalCenter: tools.verticalCenter
+                        spacing: toolbar.toolSpacing
+                        Repeater {
+                            model: toolbar.strokeSizes
+                            ToolButton {
+                                id: sizeButton
+                                required property int index
+                                required property real modelData
+                                metricRole: "Stroke"
+                                defaultSize: 44
+                                decorationSize: toolbar.metric("whiteboardStrokeDot" + (index + 1) + "Size",
+                                    [11, 17, 27][Math.min(index, 2)])
+                                cornerRadius: toolbar.metric("whiteboardStrokeButtonRadius", 10)
+                                text: qsTr("Stroke size %1").arg(modelData)
+                                selected: toolbar.board?.strokeWidth === modelData
+                                onClicked: if (toolbar.board) toolbar.board.strokeWidth = modelData
+                                contentItem: Item {
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: sizeButton.decorationSize
+                                        height: width
+                                        radius: width / 2
+                                        color: DsTheme.surfaceText
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            Row {
-                x: 425; y: 31; spacing: -2
-                Repeater {
-                    model: toolbar.colors
-                    ToolButton {
-                        id: colorButton
-                        required property color modelData
-                        width: 39; height: 39
-                        text: qsTr("Color %1").arg(modelData)
-                        selected: toolbar.board?.strokeColor === modelData
-                        onClicked: if (toolbar.board) toolbar.board.strokeColor = modelData
-                        background: Rectangle {
-                            radius: width / 2
-                            color: "transparent"
-                            border.width: colorButton.selected || colorButton.activeFocus ? 2 : 0
-                            border.color: DsTheme.accent
-                        }
-                        contentItem: Item {
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 27; height: 27; radius: 13.5
-                                color: colorButton.modelData
+                    Row {
+                        anchors.verticalCenter: tools.verticalCenter
+                        spacing: toolbar.metric("whiteboardColorSpacing", 2)
+                        Repeater {
+                            model: toolbar.colors
+                            ToolButton {
+                                id: colorButton
+                                required property color modelData
+                                metricRole: "Color"
+                                defaultSize: 44
+                                decorationSize: toolbar.metric("whiteboardColorSwatchSize", 27)
+                                text: qsTr("Color %1").arg(modelData)
+                                selected: toolbar.board?.strokeColor === modelData
+                                onClicked: if (toolbar.board) toolbar.board.strokeColor = modelData
+                                background: Rectangle {
+                                    radius: width / 2
+                                    color: "transparent"
+                                    border.width: colorButton.selected || colorButton.activeFocus
+                                        ? toolbar.metric("whiteboardFocusBorderWidth", 2) : 0
+                                    border.color: DsTheme.accent
+                                }
+                                contentItem: Item {
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: colorButton.decorationSize
+                                        height: width
+                                        radius: width / 2
+                                        color: colorButton.modelData
+                                    }
+                                }
                             }
                         }
                     }
+                    Divider {}
+                    ToolButton {
+                        objectName: "backgroundButton"
+                        metricRole: "Background"
+                        text: qsTr("White background"); glyph: "background"
+                        selected: toolbar.board?.solidBackground ?? false
+                        onClicked: if (toolbar.board) toolbar.board.solidBackground = !toolbar.board.solidBackground
+                    }
+                    Divider {}
+                    ToolButton {
+                        objectName: "undoButton"
+                        metricRole: "Undo"
+                        defaultSize: 44
+                        defaultIconSize: 32
+                        flatBackground: true
+                        text: qsTr("Undo"); glyph: "undo"
+                        enabled: toolbar.board?.canUndo ?? false
+                        onClicked: toolbar.board.undo()
+                    }
+                    ToolButton {
+                        objectName: "redoButton"
+                        metricRole: "Redo"
+                        defaultSize: 44
+                        defaultIconSize: 32
+                        flatBackground: true
+                        text: qsTr("Redo"); glyph: "redo"
+                        enabled: toolbar.board?.canRedo ?? false
+                        onClicked: toolbar.board.redo()
+                    }
+                    ToolButton {
+                        objectName: "saveButton"
+                        metricRole: "Save"
+                        text: qsTr("Save"); glyph: "save"
+                        enabled: toolbar.board !== null && !toolbar.board.saving && !toolbar.board.drawing
+                        onClicked: toolbar.board.requestSave()
+                    }
                 }
-            }
-            Rectangle { x: 739; y: 18; width: 2; height: 64; color: DsTheme.stroke }
-            ToolButton {
-                objectName: "backgroundButton"
-                x: 761; y: 20
-                text: qsTr("White background"); glyph: "background"
-                selected: toolbar.board?.solidBackground ?? false
-                onClicked: if (toolbar.board) toolbar.board.solidBackground = !toolbar.board.solidBackground
-            }
-            Rectangle { x: 841; y: 19; width: 2; height: 64; color: DsTheme.stroke }
-            ToolButton {
-                objectName: "undoButton"
-                x: 863; y: 30; width: 40; height: 40; flatBackground: true
-                text: qsTr("Undo"); glyph: "undo"
-                enabled: toolbar.board?.canUndo ?? false
-                onClicked: toolbar.board.undo()
-            }
-            ToolButton {
-                objectName: "redoButton"
-                x: 925; y: 30; width: 40; height: 40; flatBackground: true
-                text: qsTr("Redo"); glyph: "redo"
-                enabled: toolbar.board?.canRedo ?? false
-                onClicked: toolbar.board.redo()
-            }
-            ToolButton {
-                objectName: "saveButton"
-                x: 1009; y: 19
-                text: qsTr("Save"); glyph: "save"
-                enabled: toolbar.board !== null && !toolbar.board.saving && !toolbar.board.drawing
-                onClicked: toolbar.board.requestSave()
-            }
-            ToolButton {
-                objectName: "closeButton"
-                x: 1111; y: 35; width: 30; height: 30; cornerRadius: 8
-                text: qsTr("Close"); glyph: "close"
-                onClicked: if (toolbar.board) toolbar.board.close()
+                Item {
+                    id: closeSlot
+                    visible: !toolbar.pinEnds
+                    width: closeButton.width
+                    height: scrollRow.height
+                }
             }
         }
+        ToolButton {
+            id: closeButton
+            objectName: "closeButton"
+            parent: toolbar.pinEnds ? panel : closeSlot
+            x: toolbar.pinEnds ? panel.width - toolbar.panelPadding - width : 0
+            metricRole: "Close"
+            defaultSize: 44
+            defaultIconSize: 20
+            cornerRadius: toolbar.metric("whiteboardCloseButtonRadius", 8)
+            text: qsTr("Close"); glyph: "close"
+            onClicked: if (toolbar.board) toolbar.board.close()
+        }
+    }
+
+    component Divider: Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        width: toolbar.metric("whiteboardDividerWidth", 2)
+        height: toolbar.metric("whiteboardDividerHeight", 58)
+        color: DsTheme.stroke
     }
 }

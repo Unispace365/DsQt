@@ -183,7 +183,7 @@ DsTemplateFrame {
                     textFormat: Text.PlainText
                     color: DsTheme.surfaceText
                     font.family: root.fontFamily
-                    font.pixelSize: 60 * root.collectionScale
+                    font.pixelSize: root.authoredFontSize(60 * root.collectionScale)
                     font.weight: Font.Thin
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter

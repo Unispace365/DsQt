@@ -7,13 +7,13 @@ import QtQuick.VectorImage
 DsControlSet {
     id: bottomButtons
     edge: DsControlSet.Edge.BottomOuter
-    height: 37
+    height: bottomButtons.metric("mediaControlsHeight", 37)
 
     //set visible to true to see the container
     visible: false
 
     RowLayout {
-        anchors.fill: BottomButtons
+        anchors.fill: bottomButtons
         spacing: -1
         Item { //spacer
             Layout.fillWidth: true

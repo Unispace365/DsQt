@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.VirtualKeyboard
 import QtQuick.VirtualKeyboard.Settings
 import Dsqt.Core
+import Dsqt.Waffles
 
 // Thin wrapper around the Qt Virtual Keyboard InputPanel.
 //
@@ -25,13 +26,35 @@ import Dsqt.Core
 // time (host this on a Loader gated by the relevant mode).
 Item {
     id: kbd
+    objectName: "wafflesVirtualKeyboard"
+    property DsWaffleStage stage: null
+    property DsSizing baseSizing: null
+    property real textScale: _kbdSettings.getFloat("textScale", 1)
+    property real fontSizeOffset: _kbdSettings.getFloat("fontSizeOffset", 0)
+    property var metrics: _kbdSettings.getObj("metrics", ({}))
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: kbd.baseSizing || defaultSizing
+        fontScale: kbd.textScale
+        fontSizeOffset: kbd.fontSizeOffset
+        metrics: kbd.metrics
+    }
+    DsSizing { id: defaultSizing }
+
+    // Qt 6.12's InputPanel loads a style per panel. Only the bundled style accepts this context.
+    readonly property var _inputPanel: panelLoader.status === Loader.Ready ? panelLoader.item : null
+    readonly property var keyboardStyleItem: _inputPanel && "keyboard" in _inputPanel ? _inputPanel.keyboard?.style : null
+    onKeyboardStyleItemChanged: {
+        const style = kbd.keyboardStyleItem;
+        if (style && "wafflesSizing" in style)
+            style.wafflesSizing = kbd.sizing;
+    }
 
     // True while the virtual keyboard requests to be shown (a control has active input focus).
-    readonly property alias panelActive: inputPanel.active
+    readonly property bool panelActive: _inputPanel?.active ?? false
     // The intrinsic height the panel wants at the current width.
-    readonly property alias panelHeight: inputPanel.height
+    readonly property real panelHeight: _inputPanel?.height ?? 0
 
-    implicitHeight: inputPanel.height
+    implicitHeight: panelHeight
 
     // Active keyboard locales (multilingual). Defaults to a Latin set; override via
     //   [waffles.keyboard]
@@ -60,10 +83,31 @@ Item {
             VirtualKeyboardSettings.styleName = style;
     }
 
-    InputPanel {
-        id: inputPanel
+    // Both stage hosts share Qt's input context. The outgoing panel releases it on destruction.
+    Timer {
+        interval: 0
+        running: !panelLoader.active && (!kbd.stage || !kbd.stage._keyboardPanelRegistered)
+        onTriggered: {
+            if (kbd.stage)
+                kbd.stage._keyboardPanelRegistered = true;
+            panelLoader.active = true;
+        }
+    }
+    Loader {
+        id: panelLoader
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
+        active: false
+        sourceComponent: Component {
+            InputPanel {
+                property DsWaffleStage owningStage: kbd.stage
+                Component.onDestruction: {
+                    const owner = owningStage;
+                    if (owner)
+                        Qt.callLater(() => { if (owner) owner._keyboardPanelRegistered = false; });
+                }
+            }
+        }
     }
 }

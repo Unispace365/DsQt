@@ -12,6 +12,9 @@ MenuBar {
     signal contentBrowseToggled(bool checked)  // Use a parameter for checkable actions
     signal helpShortcutsTriggered()
     signal touchFilterDebugTriggered(bool checked)
+    signal sizingDebugTriggered(bool checked)
+    property bool sizingDebugAvailable: false
+    property alias sizingDebugChecked: sizingDebugAction.checked
 
     property alias logsApplicationChecked: logsApplicationAction.checked
     property alias logsBridgeSyncChecked: logsBridgeSyncAction.checked
@@ -135,6 +138,14 @@ MenuBar {
             text: "TouchFilter Debug"
             checkable: true
             onTriggered: menuBar.touchFilterDebugTriggered(checked)
+        }
+        Action {
+            id: sizingDebugAction
+            objectName: "wafflesSizingAction"
+            text: qsTr("Waffles Sizing")
+            enabled: menuBar.sizingDebugAvailable
+            checkable: true
+            onTriggered: menuBar.sizingDebugTriggered(checked)
         }
     }
     Menu {

@@ -12,6 +12,21 @@ DsViewer {
     readonly property var config: configObj
 
     property DsWaffleStage stage: null
+    property DsSettingsProxy _chromeSettings: DsSettingsProxy {
+        target: "app_settings"; prefix: "waffles.viewer.chrome"
+    }
+    property real chromeScale: _chromeSettings.getFloat("uiScale", 1)
+    property real chromeTextScale: _chromeSettings.getFloat("textScale", 1)
+    property real chromeFontSizeOffset: _chromeSettings.getFloat("fontSizeOffset", 0)
+    property var chromeMetrics: _chromeSettings.getObj("metrics", ({}))
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: root.stage ? root.stage.sizing : root._globalSizing
+        uiScale: root.chromeScale
+        fontScale: root.chromeTextScale
+        fontSizeOffset: root.chromeFontSizeOffset
+        metrics: root.chromeMetrics
+    }
     property bool playbackSuspended: stage ? stage.foregroundPlaybackSuspended : false
     //@brief this defines this objects default config.
     //the keys of theconfig map to the property of the TitledMediaViewers config object which is passed to controlSets.
@@ -327,6 +342,7 @@ DsViewer {
     function setControls() {
         for(var i=0; i < controls.length; i++){
             let ctrl = controls[i];
+            ctrl.baseSizing = Qt.binding(() => root.sizing)
             ctrl.config = config
             ctrl.model = model
             ctrl.glass = glassContext
@@ -604,6 +620,7 @@ DsViewer {
 
         DsContentState {
             anchors.fill: mediaView
+            sizing: root.sizing
             viewer: root.mediaViewer
             contentState: root.model && root.model.errorMessage ? "error"
                 : viewer ? viewer.loadState : "empty"

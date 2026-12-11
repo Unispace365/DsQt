@@ -32,7 +32,7 @@ DsTemplateFrame {
         text: root.record.text || ""
         color: DsTheme.surfaceText
         font.family: root.fontFamily
-        font.pixelSize: 280 * root.unit
+        font.pixelSize: root.authoredFontSize(280 * root.unit)
         minimumPixelSize: 44 * root.unit
         font.bold: true
         fontSizeMode: Text.Fit

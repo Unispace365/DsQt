@@ -62,8 +62,19 @@ DsViewer {
     // Settings supply defaults; ordinary QML assignments override them per instance.
     property string title: launcherSettings.getString("title", qsTr("Content Launcher"))
     property string fontFamily: launcherSettings.getString("fontFamily", "Roboto")
+    property real uiScale: launcherSettings.getFloat("uiScale", 1.0)
     property real textScale: launcherSettings.getFloat("textScale", 1.0)
-    property real rowHeight: DsTheme.dp(launcherSettings.getFloat("rowHeight", 52))
+    property real fontSizeOffset: launcherSettings.getFloat("fontSizeOffset", 0.0)
+    // Named overrides are authored units; existing dimension properties remain resolved pixels.
+    property var metrics: launcherSettings.getObj("metrics", ({}))
+    property real rowHeight: metric("rowMinimumHeight", launcherSettings.getFloat("rowHeight", 52))
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: root.stage && root.stage.sizing ? root.stage.sizing : root._globalSizing
+        uiScale: root.uiScale
+        fontScale: isFinite(root.textScale) ? Math.max(0.5, root.textScale) : 1
+        fontSizeOffset: root.fontSizeOffset
+    }
     // Visibility only: either mode remains accessible through viewMode / stage.showLauncher().
     property bool contentTabVisible: launcherSettings.getBool("contentTabVisible", true)
     property bool searchTabVisible: launcherSettings.getBool("searchTabVisible", true)
@@ -73,15 +84,25 @@ DsViewer {
     property Component rowComponent: Component { DsLauncherRow {} }
 
     function fontSize(size) {
-        return DsTheme.dp(size * Math.max(0.5, root.textScale));
+        return root.sizing.fontSize(size);
     }
+
+    function dp(size) { return root.sizing.dp(size); }
+
+    function metricValue(name, fallback) {
+        const value = root.metrics ? root.metrics[name] : undefined;
+        return typeof value === "number" && isFinite(value) && value >= 0 ? value : fallback;
+    }
+
+    function metric(name, fallback) { return root.dp(root.metricValue(name, fallback)); }
+    function fontMetric(name, fallback) { return root.fontSize(root.metricValue(name, fallback)); }
 
     // Top-of-panel browsing/search toggle.
     property string viewMode: "content"
 
-    // Panel sized in chrome units (DsTheme.dp) so the whole launcher scales with uiScale.
-    viewerWidth: DsTheme.dp(launcherSettings.getFloat("width", 453))
-    viewerHeight: DsTheme.dp(launcherSettings.getFloat("height", 762))
+    // Panel dimensions follow the stage context and optional canvas-fit compensation.
+    viewerWidth: root.dp(launcherSettings.getFloat("width", 453))
+    viewerHeight: root.dp(launcherSettings.getFloat("height", 762))
     width: viewerWidth
     height: viewerHeight
 
@@ -93,7 +114,7 @@ DsViewer {
     Component.onCompleted: {
         if (parent) {
             x = Math.round(parent.width / 2 - width / 2);
-            y = 100;
+            y = root.dp(100);
         }
         opacity = Qt.binding(() => root.shown ? 1 : 0);
     }
@@ -106,7 +127,7 @@ DsViewer {
     property real  glassBlur:        stage ? stage.glassBlur : DsTheme.glassBlur
     property int   glassBlurMax:     stage ? stage.glassBlurMax : DsTheme.glassBlurMax
     property real  glassBlurMultiplier: stage ? stage.glassBlurMultiplier : DsTheme.glassBlurMultiplier
-    property real  glassRadius:      DsTheme.dp(20)
+    property real  glassRadius:      root.dp(20)
     property color glassBorderColor: stage ? stage.glassBorderColor : DsTheme.stroke
     property real  glassBorderWidth: stage ? stage.glassBorderWidth : DsTheme.glassBorderWidth
 
@@ -182,22 +203,22 @@ DsViewer {
         readonly property bool active: chip.targetModel
             ? root._kindsEqual(chip.targetModel.searchKinds, chip.kinds)
               && root._kindsEqual(chip.targetModel.searchTypeUids || [], chip.typeUids) : false
-        implicitHeight: Math.max(DsTheme.dp(32), chipText.implicitHeight + DsTheme.dp(12))
-        implicitWidth: Math.min(chipText.implicitWidth + DsTheme.dp(28), parent ? parent.width : Infinity)
-        radius: DsTheme.dp(16)
+        implicitHeight: Math.max(root.dp(32), chipText.implicitHeight + root.dp(12))
+        implicitWidth: Math.min(chipText.implicitWidth + root.dp(28), parent ? parent.width : Infinity)
+        radius: root.dp(16)
         color: chip.active ? DsTheme.selectedSurface : DsTheme.surfaceVariant
         border.color: DsTheme.stroke
         border.width: chip.active ? 0 : 1
         Text {
             id: chipText
             anchors.centerIn: parent
-            width: Math.max(0, parent.width - DsTheme.dp(28))
+            width: Math.max(0, parent.width - root.dp(28))
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignHCenter
             text: chip.label
             color: chip.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
             font.family: root.fontFamily
-            font.pixelSize: root.fontSize(13)
+            font.pixelSize: root.fontMetric("filterFontSize", 13)
         }
         TapHandler {
             gesturePolicy: TapHandler.ReleaseWithinBounds
@@ -257,10 +278,10 @@ DsViewer {
     DsGlassBackground {
         anchors.fill: parent
         context: glassContext
-        topLeftRadius: DsTheme.dp(20)
-        topRightRadius: DsTheme.dp(20)
-        bottomLeftRadius: DsTheme.dp(20)
-        bottomRightRadius: DsTheme.dp(20)
+        topLeftRadius: root.dp(20)
+        topRightRadius: root.dp(20)
+        bottomLeftRadius: root.dp(20)
+        bottomRightRadius: root.dp(20)
         fallbackColor: Qt.rgba(DsTheme.surface.r, DsTheme.surface.g, DsTheme.surface.b, 0.9)
     }
 
@@ -322,8 +343,8 @@ DsViewer {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: keyboardArea.top
-        anchors.topMargin: DsTheme.dp(16)
-        anchors.bottomMargin: DsTheme.dp(12)
+        anchors.topMargin: root.dp(16)
+        anchors.bottomMargin: root.dp(12)
 
         Loader {
             anchors.fill: parent
@@ -340,9 +361,9 @@ DsViewer {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: closeBtn.top
-        anchors.leftMargin: DsTheme.dp(8)
-        anchors.rightMargin: DsTheme.dp(8)
-        anchors.bottomMargin: DsTheme.dp(6)
+        anchors.leftMargin: root.dp(8)
+        anchors.rightMargin: root.dp(8)
+        anchors.bottomMargin: root.dp(6)
         clip: true
         height: (root.viewMode === "search" && keyboardLoader.item && keyboardLoader.item.panelActive)
                 ? keyboardLoader.item.panelHeight : 0
@@ -364,7 +385,10 @@ DsViewer {
 
     Component {
         id: keyboardComponent
-        DsVirtualKeyboard {}
+        DsVirtualKeyboard {
+            stage: root.stage as DsWaffleStage
+            baseSizing: root.sizing
+        }
     }
 
     // Content pane: breadcrumb (drilled-in) OR CURRENT PLAYLIST + CONTENT LIBRARY (at root) + list.
@@ -377,22 +401,22 @@ DsViewer {
             Item {
                 visible: root.model && !root.model.atRoot
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(DsTheme.dp(44), root.fontSize(14) + DsTheme.dp(16))
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
+                Layout.preferredHeight: Math.max(root.dp(44), root.fontMetric("rowFontSize", 14) + root.dp(16))
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
 
                 RowLayout {
                     anchors.fill: parent
-                    spacing: DsTheme.dp(12)
+                    spacing: root.dp(12)
 
                     Rectangle {
-                        Layout.preferredWidth: DsTheme.dp(32)
-                        Layout.preferredHeight: DsTheme.dp(32)
-                        radius: DsTheme.dp(8)
+                        Layout.preferredWidth: root.dp(32)
+                        Layout.preferredHeight: root.dp(32)
+                        radius: root.dp(8)
                         color: DsTheme.surfaceVariant
                         DsLauncherIcon {
                             anchors.centerIn: parent
-                            sourceSize: DsTheme.dp(18)
+                            sourceSize: root.dp(18)
                             source: root.iconSource("back")
                             color: DsTheme.surfaceText
                         }
@@ -411,7 +435,7 @@ DsViewer {
                         }
                         color: DsTheme.surfaceText
                         font.family: root.fontFamily
-                        font.pixelSize: root.fontSize(14)
+                        font.pixelSize: root.fontMetric("rowFontSize", 14)
                         elide: Text.ElideLeft
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -425,12 +449,12 @@ DsViewer {
                 text: "CURRENT PLAYLIST"
                 color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
                 font.family: root.fontFamily
-                font.pixelSize: root.fontSize(10)
+                font.pixelSize: root.fontMetric("sectionFontSize", 10)
                 font.letterSpacing: 0.5
                 font.weight: Font.Light
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(4)
-                Layout.bottomMargin: DsTheme.dp(6)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(4)
+                Layout.bottomMargin: root.dp(6)
             }
 
             // The current-playlist row (root only).
@@ -454,12 +478,12 @@ DsViewer {
                 text: "CONTENT LIBRARY"
                 color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
                 font.family: root.fontFamily
-                font.pixelSize: root.fontSize(10)
+                font.pixelSize: root.fontMetric("sectionFontSize", 10)
                 font.letterSpacing: 0.5
                 font.weight: Font.Light
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(14)
-                Layout.bottomMargin: DsTheme.dp(6)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(14)
+                Layout.bottomMargin: root.dp(6)
             }
 
             // The list.
@@ -473,6 +497,7 @@ DsViewer {
                 boundsBehavior: Flickable.StopAtBounds
 
                 DsContentState {
+                    sizing: root.sizing
                     anchors.fill: parent
                     visible: list.count === 0
                     contentState: root.model && (root.model.ready === undefined || root.model.ready)
@@ -500,12 +525,12 @@ DsViewer {
                 }
 
                 ScrollBar.vertical: ScrollBar {
-                    width: DsTheme.dp(6)
+                    width: root.metric("scrollbarWidth", 6)
                     padding: 0
                     policy: ScrollBar.AsNeeded
                     visible: size < 1.0
                     contentItem: Rectangle {
-                        implicitWidth: DsTheme.dp(6)
+                        implicitWidth: root.metric("scrollbarWidth", 6)
                         radius: width / 2
                         color: DsTheme.track
                     }
@@ -525,10 +550,10 @@ DsViewer {
             // Type filter chips (single-select; "All" clears the filter).
             Flow {
                 Layout.fillWidth: true
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
-                Layout.bottomMargin: DsTheme.dp(12)
-                spacing: DsTheme.dp(8)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
+                Layout.bottomMargin: root.dp(12)
+                spacing: root.dp(8)
 
                 Repeater {
                     model: root.searchFilters
@@ -549,7 +574,7 @@ DsViewer {
 
                 Text {
                     anchors.centerIn: parent
-                    width: parent.width - 48
+                    width: Math.max(0, parent.width - root.dp(48))
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: resultsList.count === 0
@@ -563,7 +588,7 @@ DsViewer {
                     }
                     color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
                     font.family: root.fontFamily
-                    font.pixelSize: root.fontSize(14)
+                    font.pixelSize: root.fontMetric("rowFontSize", 14)
                 }
 
                 ListView {
@@ -592,12 +617,12 @@ DsViewer {
                     }
 
                     ScrollBar.vertical: ScrollBar {
-                        width: DsTheme.dp(6)
+                        width: root.metric("scrollbarWidth", 6)
                         padding: 0
                         policy: ScrollBar.AsNeeded
                         visible: size < 1.0
                         contentItem: Rectangle {
-                            implicitWidth: DsTheme.dp(6)
+                            implicitWidth: root.metric("scrollbarWidth", 6)
                             radius: width / 2
                             color: DsTheme.track
                         }
@@ -610,29 +635,29 @@ DsViewer {
             // focus on open so the docked virtual keyboard shows automatically.
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(DsTheme.dp(46), root.fontSize(15) + DsTheme.dp(24))
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(12)
-                Layout.bottomMargin: DsTheme.dp(12)
+                Layout.preferredHeight: Math.max(root.dp(46), root.fontMetric("searchFontSize", 15) + root.dp(24))
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(12)
+                Layout.bottomMargin: root.dp(12)
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: DsTheme.dp(23)
+                    radius: root.dp(23)
                     color: DsTheme.surfaceVariant
                     border.color: DsTheme.stroke
                     border.width: 1
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: DsTheme.dp(16)
-                        anchors.rightMargin: DsTheme.dp(12)
-                        spacing: DsTheme.dp(10)
+                        anchors.leftMargin: root.dp(16)
+                        anchors.rightMargin: root.dp(12)
+                        spacing: root.dp(10)
 
                         DsLauncherIcon {
-                            Layout.preferredWidth: DsTheme.dp(18)
-                            Layout.preferredHeight: DsTheme.dp(18)
-                            sourceSize: DsTheme.dp(18)
+                            Layout.preferredWidth: root.dp(18)
+                            Layout.preferredHeight: root.dp(18)
+                            sourceSize: root.dp(18)
                             source: root.iconSource("search")
                             color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.6)
                         }
@@ -646,7 +671,7 @@ DsViewer {
                             color: DsTheme.surfaceText
                             placeholderTextColor: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.5)
                             font.family: root.fontFamily
-                            font.pixelSize: root.fontSize(15)
+                            font.pixelSize: root.fontMetric("searchFontSize", 15)
                             background: null
                             leftPadding: 0
                             rightPadding: 0
@@ -672,9 +697,9 @@ DsViewer {
                         }
 
                         DsLauncherIcon {
-                            Layout.preferredWidth: DsTheme.dp(16)
-                            Layout.preferredHeight: DsTheme.dp(16)
-                            sourceSize: DsTheme.dp(16)
+                            Layout.preferredWidth: root.dp(16)
+                            Layout.preferredHeight: root.dp(16)
+                            sourceSize: root.dp(16)
                             visible: searchField.text.length > 0
                             source: root.iconSource("close")
                             color: DsTheme.surfaceText
@@ -721,9 +746,9 @@ DsViewer {
         }
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.bottom
-        width: DsTheme.dp(44)
-        height: DsTheme.dp(44)
-        radius: DsTheme.dp(8)
+        width: root.metric("closeButtonSize", 44)
+        height: width
+        radius: root.dp(8)
         color: DsTheme.surfaceVariant
         border.color: DsTheme.stroke
         border.width: 1
@@ -739,7 +764,7 @@ DsViewer {
 
         DsLauncherIcon {
             anchors.centerIn: parent
-            sourceSize: DsTheme.dp(24)
+            sourceSize: root.metric("closeIconSize", 24)
             source: root.iconSource("close")
             color: DsTheme.surfaceText
         }

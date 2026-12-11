@@ -22,6 +22,7 @@ DsTemplateFrame {
             item: modelData
             unit: root.unit
             fontFamily: root.fontFamily
+            authoredFontSize: root.authoredFontSize
             onClicked: root.openMedia(modelData)
         }
     }
