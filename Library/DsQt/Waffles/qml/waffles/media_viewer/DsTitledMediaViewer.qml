@@ -71,16 +71,15 @@ DsViewer {
     onWebHeightChanged: applySizing()
 
     // --- Pinch-zoom config ---
-    // Opt-in (default off). When true, viewers can be resized by:
+    // Unlocked viewers can be resized by:
     //   - touch multi-touch pinch
     //   - Alt + click-and-drag (mouse): vertical drag distance maps to scale (up = in, down = out)
     //   - Alt + scroll wheel (mouse)
     // The resize is uniform (preserves aspect) and clamped to [minWidth, maxWidth] / [minHeight,
     // maxHeight] — i.e. honours the same bounds applySizing() does — and stays centred on the
     // viewer's centre point so it doesn't snap to a corner.
-    property bool pinchEnabled: false
+    property bool pinchEnabled: true
     readonly property bool viewerZoomEnabled: root.pinchEnabled && root.viewerDragEnabled
-                                               && (!root.contentInteractive || !root.contentInputEnabled)
 
     // --- Enter/exit animation: defaults from the stage, overridable per viewer on creation ---
     enterAnimation:    stage ? stage.viewerEnterAnimation : DsViewer.Anim.Fade
@@ -174,27 +173,41 @@ DsViewer {
     function selectAt(globalPosition) {
         if (root.stage) {
             if (root.stage._fullscreenViewer && root.stage._fullscreenViewer !== root)
-                return;
+                return false;
             if (root.stage.viewerAt(globalPosition, root.parent) !== root)
-                return;
+                return false;
             // Fullscreen taps wake controls without changing selection or scrim stacking.
             if (!root.fullscreen && !root.stage._fullscreenViewer)
                 root.stage.selectViewer(root);
         }
         root.wake();
+        return true;
+    }
+    function toggleFullscreenAt(globalPosition) {
+        if (root.stage && !root.contentInputEnabled && root.selectAt(globalPosition))
+            root.stage.setFullscreen(root, !root.fullscreen);
+    }
+    function dragThresholdIn(item) {
+        // Qt compares drag travel in the target's coordinates. Keep the press tolerance
+        // in screen pixels when the stage is fitted or zoomed.
+        const origin = item.mapToItem(null, 0, 0);
+        const horizontal = item.mapToItem(null, 1, 0);
+        const vertical = item.mapToItem(null, 0, 1);
+        const scale = Math.min(Math.hypot(horizontal.x - origin.x, horizontal.y - origin.y),
+                               Math.hypot(vertical.x - origin.x, vertical.y - origin.y));
+        const distance = Application.styleHints.startDragDistance;
+        return scale > 0 ? Math.ceil(distance / scale) : distance;
     }
 
     // Dragging (including the title bar) keeps all controls awake.
     onXChanged: wake()
     onYChanged: wake()
 
-    // For PDFs, the lock fixes the viewer in place and enables document interaction.
-    // Unlocked PDFs move/resize as a window. Web content retains its content-lock behavior.
-    // Disable the media subtree when moving the window so PDF handlers cannot grab gestures.
+    // Locking fixes the viewer in place and gives its web page or PDF input ownership.
     property bool contentLocked: false
     readonly property bool pdfContent: root.mediaViewer && root.mediaViewer.mediaType === "pdf"
-    readonly property bool contentInputEnabled: root.pdfContent ? root.contentLocked : !root.contentLocked
-    readonly property bool viewerDragEnabled: !root.fullscreen && !(root.pdfContent && root.contentLocked)
+    readonly property bool contentInputEnabled: root.contentInteractive && root.contentLocked
+    readonly property bool viewerDragEnabled: !root.fullscreen && !root.contentInputEnabled
 
     // Bumped (over a few frames, after layout) to force the glass to re-sample its real on-screen
     // position. The glass origin is computed via mapToItem, which is NOT reactive to the control
@@ -431,14 +444,19 @@ DsViewer {
             anchors.fill: mediaView
             acceptedButtons: Qt.AllButtons
             property int _pressMods: 0
-            drag.target: (!root.viewerDragEnabled || (root.pinchEnabled && (bodyDrag._pressMods & Qt.AltModifier))) ? null : root
+            drag.target: (!root.viewerDragEnabled || (root.viewerZoomEnabled && (bodyDrag._pressMods & Qt.AltModifier))) ? null : root
             onPressed: (mouse) => {
                 bodyDrag._pressMods = mouse.modifiers;
+                bodyDrag.drag.threshold = root.dragThresholdIn(root.parent);
                 if (root.stage) root.stage.selectViewer(root);
                 root.wake();
             }
             onReleased: bodyDrag._pressMods = 0
             onCanceled: bodyDrag._pressMods = 0
+            onDoubleClicked: mouse => {
+                if (mouse.button === Qt.LeftButton && !(mouse.modifiers & Qt.AltModifier))
+                    root.toggleFullscreenAt(bodyDrag.mapToGlobal(mouse.x, mouse.y));
+            }
             onWheel: event => { event.accepted = true }
         }
         MultiPointTouchArea {
@@ -452,10 +470,22 @@ DsViewer {
                 root.wake();
             }
             DragHandler {
-                target: root
+                id: touchDrag
+                // A targetless handler recognizes the drag in scene pixels, even on a fitted canvas.
+                target: null
                 enabled: root.viewerDragEnabled
                 acceptedDevices: PointerDevice.TouchScreen
                 maximumPointCount: 1
+                property point startPosition
+                onActiveChanged: if (active) touchDrag.startPosition = Qt.point(root.x, root.y)
+                onActiveTranslationChanged: {
+                    if (!active) return;
+                    const translation = touchDrag.activeTranslation;
+                    const origin = root.parent.mapFromItem(null, 0, 0);
+                    const end = root.parent.mapFromItem(null, translation.x, translation.y);
+                    root.x = touchDrag.startPosition.x + end.x - origin.x;
+                    root.y = touchDrag.startPosition.y + end.y - origin.y;
+                }
             }
         }
 
@@ -488,7 +518,7 @@ DsViewer {
             DsMediaViewer {
                 id: viewer
                 anchors.fill: parent
-                enabled: root.contentInputEnabled
+                enabled: !root.contentInteractive || root.contentInputEnabled
                 media: root.config.media
                 fillMode: root.mediaFillMode
                 autoPlay: true
@@ -501,25 +531,27 @@ DsViewer {
             }
         }
 
-        // Window gestures sit above the media; disabled for an interactive PDF.
+        // Window gestures sit above the media and yield to a locked document or web page.
         Item {
+            id: windowGestures
             anchors.fill: mediaView
+            TapHandler {
+                // Observe touches on the surface that owns them, including when zoom is off.
+                parent: root.viewerZoomEnabled ? pinchZoom : windowGestures
+                enabled: !root.contentInputEnabled
+                acceptedDevices: PointerDevice.TouchScreen
+                gesturePolicy: TapHandler.DragThreshold
+                onTapped: point => root.selectAt(point.globalPosition)
+                onDoubleTapped: point => root.toggleFullscreenAt(point.globalPosition)
+            }
             // --- Pinch / Alt-drag / Alt-wheel zoom handlers (gated on pinchEnabled) ---
             // All three apply via the same _zoomTo() helper, so the clamp + recentre logic is shared.
-            // PinchArea retains its touch grab, preventing a PDF underneath from
-            // taking the same fingers. Mouse zoom uses Alt to avoid normal interaction.
+            // Mouse zoom uses Alt to avoid conflicting with viewer dragging.
             PinchArea {
                 id: pinchZoom
                 objectName: "viewerPinch"
                 anchors.fill: parent
                 enabled: root.viewerZoomEnabled
-                // PinchArea owns touch presses even when only one finger is used.
-                // Select on a single tap without giving up the pinch grab to a PDF below.
-                TapHandler {
-                    acceptedDevices: PointerDevice.TouchScreen
-                    gesturePolicy: TapHandler.DragThreshold
-                    onTapped: point => root.selectAt(point.globalPosition)
-                }
                 property real baseW: 0
                 property real baseH: 0
                 onPinchStarted: {
@@ -589,16 +621,17 @@ DsViewer {
         Item {
             id: revealLayer
             anchors.fill: mediaView
-            enabled: root.selected || root.fullscreen || (root.contentInteractive && root.contentInputEnabled)
+            enabled: root.selected || root.fullscreen || root.contentInputEnabled
             HoverHandler { blocking: true }
             TapHandler {
-                enabled: !root.fullscreen && !root.selected && root.contentInteractive && root.contentInputEnabled
+                enabled: !root.fullscreen && !root.selected && root.contentInputEnabled
                 gesturePolicy: TapHandler.ReleaseWithinBounds
                 onTapped: point => root.selectAt(point.globalPosition)
             }
             Item {
                 anchors.fill: parent
-                visible: root.controlsHidden || revealMouse.pressed || revealTouch.touchCount > 0
+                visible: (root.contentInputEnabled && root.controlsHidden)
+                         || revealMouse.pressed || revealTouch.touchCount > 0
                 MouseArea {
                     id: revealMouse
                     anchors.fill: parent
