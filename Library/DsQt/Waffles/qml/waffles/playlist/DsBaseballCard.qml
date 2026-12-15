@@ -15,6 +15,12 @@ Item {
     signal mediaRequested(var item)
     readonly property var record: item.record || ({})
     readonly property var backMedia: record.back_media || item.media
+    readonly property string frontCaption: record.card_headline || item.title || ""
+    readonly property int captionBreak: frontCaption.indexOf("\n")
+    readonly property bool separateFrontFields: record.card_sub_headline !== undefined && record.card_sub_headline !== null
+    readonly property string frontHeadline: separateFrontFields || captionBreak < 0 ? frontCaption : frontCaption.slice(0, captionBreak)
+    readonly property string frontSubheadline: separateFrontFields ? record.card_sub_headline : captionBreak >= 0 ? frontCaption.slice(captionBreak + 1).trim() : ""
+    readonly property bool namedCaption: separateFrontFields || captionBreak >= 0 || (frontCaption.length > 0 && frontCaption === record.headline)
     property real angle: flipped ? 180 : 0
     Behavior on angle {
         NumberAnimation {
@@ -60,21 +66,43 @@ Item {
                     }
                 }
             }
-            Text {
+            Column {
+                id: frontCaptionColumn
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: 55 * root.unit
                 anchors.rightMargin: 110 * root.unit
-                text: root.record.card_headline || root.item.title || ""
-                color: DsTheme.surfaceText
-                font.family: root.fontFamily
-                font.pixelSize: root.authoredFontSize(64 * root.unit)
-                font.weight: Font.Light
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
+                spacing: 10 * root.unit
+                Text {
+                    objectName: "baseballCardFrontName"
+                    width: frontCaptionColumn.width
+                    text: root.frontHeadline
+                    color: DsTheme.surfaceText
+                    font.family: root.fontFamily
+                    font.pixelSize: root.authoredFontSize(64 * root.unit)
+                    font.weight: root.namedCaption ? Font.Medium : Font.Light
+                    fontSizeMode: root.namedCaption ? Text.HorizontalFit : Text.FixedSize
+                    minimumPixelSize: Math.max(1, root.authoredFontSize(48 * root.unit))
+                    textFormat: Text.PlainText
+                    wrapMode: root.namedCaption ? Text.NoWrap : Text.Wrap
+                    maximumLineCount: root.namedCaption ? 1 : 3
+                    elide: Text.ElideRight
+                }
+                Text {
+                    objectName: "baseballCardFrontRole"
+                    width: frontCaptionColumn.width
+                    text: root.frontSubheadline
+                    visible: text.length > 0
+                    color: DsTheme.surfaceText
+                    font.family: root.fontFamily
+                    font.pixelSize: root.authoredFontSize(44 * root.unit)
+                    font.weight: Font.Light
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
             }
             MouseArea {
                 anchors.fill: parent
@@ -98,10 +126,11 @@ Item {
                 onClicked: root.flipped = true
             }
             Accessible.role: Accessible.Button
-            Accessible.name: qsTr("Flip %1").arg(root.record.card_headline || root.item.title || "")
+            Accessible.name: qsTr("Flip %1").arg(root.frontHeadline)
             Accessible.onPressAction: root.flipped = true
         }
         DsTemplateCard {
+            objectName: "baseballCardBack"
             anchors.fill: parent
             stage: root.stage
             radius: 60 * root.unit
@@ -114,28 +143,30 @@ Item {
                 distanceToPlane: Math.max(root.width, root.height) * 3
                 angle: 180
             }
-            Button {
-                id: imageButton
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Show card front")
+            Accessible.onPressAction: root.flipped = false
+            Image {
+                id: backImage
                 objectName: "baseballCardMedia"
                 anchors.top: parent.top
                 width: parent.width
                 height: parent.height * .36
-                padding: 0
-                Accessible.name: qsTr("Open card media")
-                contentItem: Image {
-                    source: root.backMedia && root.backMedia.filepath ? Ds.env.expandUrl(root.backMedia.filepath) : ""
-                    sourceSize: Qt.size(Math.ceil(width), Math.ceil(height))
-                    asynchronous: true
-                    fillMode: Image.PreserveAspectCrop
-                }
-                background: Item {}
-                onClicked: root.mediaRequested({
-                    title: root.item.title,
-                    media: root.backMedia
-                })
+                readonly property var crop: root.backMedia && root.backMedia.crop ? root.backMedia.crop : [0, 0, 1, 1]
+                readonly property bool hasCrop: !!root.backMedia && root.backMedia.width > 0 && root.backMedia.height > 0
+                    && crop.length >= 4 && crop[2] > 0 && crop[3] > 0
+                    && (crop[0] !== 0 || crop[1] !== 0 || crop[2] !== 1 || crop[3] !== 1)
+                source: root.backMedia && root.backMedia.filepath ? Ds.env.expandUrl(root.backMedia.filepath) : ""
+                sourceSize: hasCrop ? Qt.size(root.backMedia.width, root.backMedia.height) : Qt.size(Math.ceil(width), Math.ceil(height))
+                sourceClipRect: hasCrop ? Qt.rect(crop[0] * root.backMedia.width, crop[1] * root.backMedia.height,
+                    crop[2] * root.backMedia.width, crop[3] * root.backMedia.height) : undefined
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
             }
             Flickable {
-                anchors.top: imageButton.bottom
+                id: backBody
+                objectName: "baseballCardBody"
+                anchors.top: backImage.bottom
                 anchors.bottom: caption.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -152,6 +183,15 @@ Item {
                     font.family: root.fontFamily
                     font.pixelSize: root.authoredFontSize(31 * root.unit)
                     wrapMode: Text.Wrap
+                }
+                Item {
+                    width: backBody.width
+                    height: Math.max(backBody.height, body.height)
+                    TapHandler {
+                        enabled: root.flipped
+                        gesturePolicy: TapHandler.DragThreshold
+                        onTapped: root.flipped = false
+                    }
                 }
                 ScrollBar.vertical: ScrollBar {}
             }
@@ -202,6 +242,21 @@ Item {
                 height: width
                 onClicked: root.flipped = false
             }
+        }
+    }
+    Item {
+        id: backTapSurface
+        anchors.fill: parent
+        enabled: root.flipped
+        containmentMask: QtObject {
+            function contains(point: point): bool {
+                const local = backBody.mapFromItem(backTapSurface, point.x, point.y)
+                return local.x < 0 || local.y < 0 || local.x >= backBody.width || local.y >= backBody.height
+            }
+        }
+        TapHandler {
+            gesturePolicy: TapHandler.DragThreshold
+            onTapped: root.flipped = false
         }
     }
 }

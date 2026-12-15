@@ -1359,7 +1359,7 @@ private slots:
         view->setSize({1600,540}); QCoreApplication::processEvents();
         QVERIFY(view->width()>0);
     }
-    void figmaCardFlipAndMediaRequest() {
+    void figmaCardFlipsBackWithoutMediaRequest() {
         createView("DsBaseballCard",R"(({unit:.4,item:{uid:'card',title:'Person',
             record:{card_headline:'Person',headline:'Back',card_body:'**Biography**'},media:{type:'image',filepath:imageUrl}}}))");
         QVERIFY(view);
@@ -1368,8 +1368,8 @@ private slots:
         QTRY_COMPARE(view->property("angle").toReal(),180.);
         QSignalSpy requested(view.get(),SIGNAL(mediaRequested(QVariant)));
         QVERIFY(requested.isValid());
-        auto *mediaButton=visualChild(view.get(),"baseballCardMedia"); QVERIFY(mediaButton);
-        QVERIFY(mediaButton->isVisible()); QVERIFY(mediaButton->isEnabled());
+        auto *backImage=visualChild(view.get(),"baseballCardMedia"); QVERIFY(backImage);
+        QVERIFY(backImage->isVisible()); QVERIFY(backImage->isEnabled());
         QTest::qWait(50);
         if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Software) {
             const auto back=window.grabWindow(); QVERIFY(!back.isNull());
@@ -1378,10 +1378,10 @@ private slots:
                 if(back.pixelColor(x,y)!=background)++covered;
             QVERIFY2(covered>back.width()*back.height()*.75,"The flipped card must retain its complete face, not collapse to an edge");
         }
-        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(mediaButton));
-        QTRY_COMPARE(requested.count(),1);
-        view->setProperty("flipped",false);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,centerOf(backImage));
+        QTRY_VERIFY(!view->property("flipped").toBool());
         QTRY_COMPARE(view->property("angle").toReal(),0.);
+        QCOMPARE(requested.count(),0);
     }
     void particleMediaLimitsAndPause() {
         createView("DsParticleMediaField",R"(({formationSeconds:.08,dissolveSeconds:.08,particleCount:135000,
