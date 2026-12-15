@@ -419,6 +419,39 @@ QtObject {
         return out;
     }
 
+    // Optional reusable item source and tag filters are per template type, never launcher filters.
+    function _templateItems(record, definition) {
+        const slots = definition.slots || {};
+        const sourceUids = definition.itemsSourceField
+            ? adapter._uidsFromField(record[definition.itemsSourceField]) : [];
+        let items = [];
+        if (sourceUids.length) {
+            const seen = new Set();
+            for (const source of adapter._resolveLinks(record, definition.itemsSourceField)) {
+                if (definition.itemsSourceTypeUid && source.typeUid !== definition.itemsSourceTypeUid) continue;
+                for (const item of adapter._resolveChildren(source.record)) {
+                    if (definition.itemsSourceSlot && item.record.parent_slot !== definition.itemsSourceSlot) continue;
+                    if (seen.has(item.uid)) continue;
+                    seen.add(item.uid);
+                    items.push(item);
+                }
+            }
+        } else {
+            const slotUid = slots.items || slots.cards || slots.collections;
+            items = adapter._resolveChildren(record).filter(item => !slotUid || item.record.parent_slot === slotUid);
+        }
+        if (definition.itemTypeUid) items = items.filter(item => item.typeUid === definition.itemTypeUid);
+        const filters = (definition.tagFilters || []).map(filter => ({
+            selected: adapter._uidsFromField(record[filter.field]),
+            recordField: filter.recordField
+        }));
+        return items.filter(item => filters.every(filter => {
+            if (!filter.selected.length) return true;
+            const assigned = adapter._uidsFromField(item.record[filter.recordField]);
+            return filter.selected.some(uid => assigned.indexOf(uid) !== -1);
+        }));
+    }
+
     // Plain descriptors keep the Waffles renderers independent of Bridge and schema IDs.
     // Slot IDs are configured per type; child order is preserved within every slot.
     function templateDataFor(record) {
@@ -445,7 +478,7 @@ QtObject {
             return result;
         }
         const result = { headline: record.headline || "", subHeadline: record.sub_headline || "",
-            items: entries(record, slots.items || slots.cards || slots.collections).map(item => entry(item, true)),
+            items: adapter._templateItems(record, definition).map(item => entry(item, true)),
             cards: [], mediaItems: [] };
         if (definition.renderer === "caseStudy") {
             result.cards = entries(record, slots.cards).map(item => entry(item, false));
