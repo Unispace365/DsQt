@@ -1671,6 +1671,56 @@ private slots:
         view->setProperty("paused", false);
         QTRY_VERIFY(animation->property("currentFrame").toInt() != frame);
     }
+    void playlistRefreshAfterTransition_data() {
+        QTest::addColumn<bool>("supersede");
+        QTest::newRow("queued-refresh") << false;
+        QTest::newRow("newer-refresh-before-deferred-callback") << true;
+    }
+    void playlistRefreshAfterTransition() {
+        QFETCH(bool, supersede);
+        createView("DsPlaylistViewer", R"(({fadeMs:0,slides:[{uid:'a'},{uid:'b'}],
+            defaultTransition:'controlled'}))");
+        QVERIFY(view);
+        evaluate(R"(
+            var refreshTransitionDone = null;
+            view.customTransitions = {controlled:function(front,back,duration,done) {
+                refreshTransitionDone = done;
+            }};
+            view.next();
+        )");
+        QVERIFY(view->property("_transitioning").toBool());
+        evaluate(R"(
+            view.refreshSlides([{uid:'b',title:'queued'}],{uid:'queued-playlist'});
+            refreshTransitionDone();
+        )");
+        QVERIFY(!view->property("_transitioning").toBool());
+        if (supersede)
+            evaluate("view.refreshSlides([{uid:'b',title:'latest'}],{uid:'latest-playlist'})");
+        // Run the queued callback after any newer update has already been accepted.
+        QCoreApplication::processEvents();
+        const QString expected = supersede ? "latest" : "queued";
+        QCOMPARE(evaluate("view.currentSlide.title").toString(), expected);
+        QCOMPARE(evaluate("view._front.slideData.title").toString(), expected);
+        QCOMPARE(evaluate("view.playlistItem.uid").toString(), expected + "-playlist");
+        QVERIFY(evaluate("view._pendingRefresh === null").toBool());
+    }
+    void emptyPlaylistRefreshClosesFloatingMedia() {
+        createLayoutTransitionScene(); QVERIFY(view);
+        evaluate("view.openPlaylist({slides:[placedSlide('a',0.1)]})");
+        QTRY_VERIFY(visualChild(view.get(), "customMedia:a-tile"));
+        QCoreApplication::processEvents();
+        evaluate(R"(
+            var refreshViewer = view.completeViewer({stage:view,
+                model:{title:'Floating media',media:{type:'image',filepath:imageUrl}}});
+        )");
+        QPointer<QObject> floating = evaluate("refreshViewer").toQObject(); QVERIFY(floating);
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 1);
+        evaluate("view.activePlaylist.refreshSlides([],null)");
+        QTRY_VERIFY(floating.isNull());
+        QCOMPARE(evaluate("view.mediaViewers.length").toInt(), 0);
+        QCOMPARE(evaluate("view.activePlaylist.count").toInt(), 0);
+        QVERIFY(evaluate("view.activePlaylist._front.slideData === null && view.activePlaylist._back.slideData === null").toBool());
+    }
     void layoutRetainsAndAnimatesMediaAcrossSlides() {
         createLayoutTransitionScene(); QVERIFY(view);
         evaluate("view.openPlaylist({slides:[placedSlide('a',0.1),placedSlide('b',0.6,true),{uid:'plain'}]})");

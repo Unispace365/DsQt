@@ -136,6 +136,54 @@ Item {
     function next() { pv.goTo(pv.index + 1); }
     function prev() { pv.goTo(pv.index - 1); }
 
+    // Replace CMS descriptors without navigating away from an unchanged slide/template.
+    function refreshSlides(updatedSlides, updatedPlaylist) {
+        if (pv._dismissing) return;
+        if (pv._transitioning) {
+            pv._pendingRefresh = { slides: updatedSlides || [], playlist: updatedPlaylist };
+            return;
+        }
+        // A newer refresh can arrive before the deferred transition refresh runs.
+        pv._pendingRefresh = null;
+        const previous = pv._front.slideData;
+        const nextSlides = updatedSlides || [];
+        const found = previous && previous.uid ? nextSlides.findIndex(slide => slide.uid === previous.uid) : -1;
+        const nextIndex = found >= 0 ? found : Math.max(0, Math.min(pv.index, nextSlides.length - 1));
+        const nextSlide = nextSlides[nextIndex] || null;
+        const sameTemplate = previous && nextSlide && previous.uid === nextSlide.uid
+            && pv._templateFor(previous) === pv._templateFor(nextSlide);
+        const templateItem = sameTemplate ? pv._front.templateItem : null;
+        const previousCount = pv.count;
+        if (templateItem && typeof templateItem.prepareContentRefresh === "function")
+            templateItem.prepareContentRefresh();
+        pv._refreshingContent = true;
+        pv.playlistItem = updatedPlaylist;
+        pv.slides = nextSlides;
+        pv.index = nextIndex;
+        if (sameTemplate) pv._front.slideData = nextSlide;
+        pv._refreshingContent = false;
+        if (templateItem && typeof templateItem.finishContentRefresh === "function")
+            templateItem.finishContentRefresh();
+        if (!nextSlide) {
+            advanceTimer.stop();
+            if (!pv.ambient && pv.templateStage && typeof pv.templateStage.prepareSlideViewers === "function")
+                pv.templateStage.prepareSlideViewers(null);
+            pv._front.slideData = null;
+            pv._back.slideData = null;
+            pv._front.slotActive = false;
+        } else if (!sameTemplate) {
+            pv._advanceTo();
+        } else if (previousCount <= 1 || pv.count <= 1 || previous.holdTime !== nextSlide.holdTime) {
+            pv._restartAdvance();
+        }
+    }
+    function _applyPendingRefresh() {
+        if (pv._transitioning || !pv._pendingRefresh) return;
+        const pending = pv._pendingRefresh;
+        pv._pendingRefresh = null;
+        pv.refreshSlides(pending.slides, pending.playlist);
+    }
+
     function _templateFor(slide) {
         if (slide && slide.typeUid && pv.templateByTypeUid[slide.typeUid])
             return pv.templateByTypeUid[slide.typeUid];
@@ -154,6 +202,9 @@ Item {
     property bool _transitioning: false
     property bool _reusingTemplate: false
     property bool _initialized: false
+    property bool _refreshingContent: false
+    property var _pendingRefresh: null
+    on_TransitioningChanged: if (!pv._transitioning && pv._pendingRefresh) Qt.callLater(pv._applyPendingRefresh)
 
     component Slot: Item {
         id: slot
@@ -236,7 +287,7 @@ Item {
     // Advance to slides[index]. NOTE: read the slide via _slideAt(pv.index) directly, NOT via the
     // derived `currentSlide` binding — inside onIndexChanged that binding can still hold the previous
     // value (handler runs before the binding re-evaluates), which made every advance lag one slide.
-    onIndexChanged: if (pv._initialized) pv._advanceTo()
+    onIndexChanged: if (pv._initialized && !pv._refreshingContent) pv._advanceTo()
 
     function _advanceTo() {
         const slide = pv._slideAt(pv.index);
