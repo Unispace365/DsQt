@@ -1,4 +1,5 @@
 import QtQuick
+import "ControllerPlacement.js" as ControllerPlacement
 import QtQuick.Effects
 import QtQuick.VectorImage
 import Dsqt.Core
@@ -322,6 +323,20 @@ Item {
     property real viewerWebHeight: appSettings.getFloat("viewer.webHeight", 800)
     // Controls auto-hide after this idle time (ms). 0 disables auto-hide. Per-viewer overridable.
     property int controlsIdleMs: appSettings.getInt("controlsIdleSeconds", 4) * 1000
+    property string controllerPosition: appSettings.getString("controllerPosition", "bottom")
+    property string fullscreenControllerPosition: ControllerPlacement.resolve(
+        appSettings.getString("fullscreen.controllerPosition", ""), ControllerPlacement.resolve(controllerPosition, "bottom"))
+    property string presentationControllerPosition: ControllerPlacement.resolve(
+        appSettings.getString("presentation.controllerPosition", ""), ControllerPlacement.resolve(controllerPosition, "bottom"))
+    property string whiteboardControllerPosition: ControllerPlacement.resolve(
+        appSettings.getString("whiteboard.controllerPosition", ""), ControllerPlacement.resolve(controllerPosition, "bottom"))
+    property real controllerCenterBias: appSettings.getFloat("controllerCenterBias", 0)
+    property real fullscreenControllerCenterBias: ControllerPlacement.resolveCenterBias(
+        appSettings.getFloat("fullscreen.controllerCenterBias", controllerCenterBias), controllerCenterBias)
+    property real presentationControllerCenterBias: ControllerPlacement.resolveCenterBias(
+        appSettings.getFloat("presentation.controllerCenterBias", controllerCenterBias), controllerCenterBias)
+    property real whiteboardControllerCenterBias: ControllerPlacement.resolveCenterBias(
+        appSettings.getFloat("whiteboard.controllerCenterBias", controllerCenterBias), controllerCenterBias)
     property string fullscreenControllerIdleBehavior: appSettings.getString("fullscreen.controllerIdleBehavior", "hide")
     // Enter/exit animation defaults (per-viewer overridable on creation). Stored as strings in
     // settings (fade | grow | growBounce | fadeRise | none); mapped to the DsViewer.Anim enum.
@@ -544,8 +559,11 @@ Item {
         sourceComponent: wafflesRoot.whiteboard
         onLoaded: {
             const board = wafflesRoot.activeWhiteboard;
-            if (board)
+            if (board) {
                 board.baseSizing = Qt.binding(() => wafflesRoot.sizing);
+                board.controllerPosition = Qt.binding(() => wafflesRoot.whiteboardControllerPosition);
+                board.controllerCenterBias = Qt.binding(() => wafflesRoot.whiteboardControllerCenterBias);
+            }
         }
     }
 
@@ -1086,6 +1104,10 @@ Item {
                 wafflesRoot._fsController.controlsIdleMs = Qt.binding(() => wafflesRoot.controlsIdleMs);
             if ("idleBehavior" in wafflesRoot._fsController)
                 wafflesRoot._fsController.idleBehavior = Qt.binding(() => wafflesRoot.fullscreenControllerIdleBehavior);
+            if ("openingPosition" in wafflesRoot._fsController)
+                wafflesRoot._fsController.openingPosition = Qt.binding(() => wafflesRoot.fullscreenControllerPosition);
+            if ("openingCenterBias" in wafflesRoot._fsController)
+                wafflesRoot._fsController.openingCenterBias = Qt.binding(() => wafflesRoot.fullscreenControllerCenterBias);
             wafflesRoot._fsController.viewer = v;
             wafflesRoot._fsController.collapsed = false;
             wafflesRoot._fsController.shown = true;
@@ -1339,6 +1361,10 @@ Item {
                 });
             wafflesRoot._activePresentationController = controller;
         }
+        if ("openingPosition" in controller)
+            controller.openingPosition = Qt.binding(() => wafflesRoot.presentationControllerPosition);
+        if ("openingCenterBias" in controller)
+            controller.openingCenterBias = Qt.binding(() => wafflesRoot.presentationControllerCenterBias);
         controller.shown = true;
         return controller;
     }

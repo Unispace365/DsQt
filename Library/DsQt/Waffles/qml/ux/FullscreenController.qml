@@ -1,4 +1,5 @@
 import QtQuick
+import "../waffles/ControllerPlacement.js" as ControllerPlacement
 import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.VectorImage
@@ -62,13 +63,18 @@ DsController {
     readonly property real _right: collapsed ? tabSize / 2 : barWidth
     readonly property real _vert:  collapsed ? tabSize / 2 : barHeight / 2
 
-    // On first show, place so the bar sits centred near the bottom (origin is the tab centre, so
-    // offset left by half the bar). Draggable thereafter.
+    // Reapply opening placement on show; dragging remains free afterward.
+    property string openingPosition: "bottom"
+    property real openingCenterBias: 0
     property bool _placed: false
     onShownChanged: {
-        if (shown && !_placed && parent) {
-            x = Math.round(parent.width / 2 - barWidth / 2);
-            y = Math.round(parent.height - barHeight / 2 - controller.dp(120));
+        if (shown && parent) {
+            const left = tabSize / 2;
+            const height = Math.max(barHeight, tabSize);
+            const point = ControllerPlacement.position(parent.width, parent.height,
+                barWidth + left, height, openingPosition, controller.dp(120), openingCenterBias);
+            x = point.x + left;
+            y = point.y + height / 2;
             _placed = true;
         }
     }

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "../waffles/ControllerPlacement.js" as ControllerPlacement
 import QtQuick.Controls.Basic
 import Dsqt.Waffles
 
@@ -23,6 +24,17 @@ DsControlSet {
     readonly property real controlHeight: Math.max(tools.height, moveHandle.height, closeButton.height)
     readonly property bool pinEnds: width >= endControlsWidth + panelPadding * 2 + controlHeight
 
+    property string openingPosition: "right"
+    property real openingCenterBias: 0
+    function placeAtOpeningPosition() {
+        if (!toolbar.board || !toolbar.board.shown) return;
+        const point = ControllerPlacement.position(toolbar.board.width, toolbar.board.height,
+            toolbar.width, toolbar.height, toolbar.openingPosition, toolbar.metric("whiteboardEdgeMargin", 32),
+            toolbar.openingCenterBias);
+        toolbar.moveTo(point.x, point.y);
+    }
+    Component.onCompleted: Qt.callLater(toolbar.placeAtOpeningPosition)
+
     // Move through the host's offsets so its placement bindings stay intact.
     function moveTo(nextX, nextY) {
         if (!toolbar.board) return;
@@ -34,6 +46,7 @@ DsControlSet {
     onHeightChanged: Qt.callLater(toolbar.keepInBounds)
     Connections {
         target: toolbar.board
+        function onShownChanged() { if (toolbar.board.shown) Qt.callLater(toolbar.placeAtOpeningPosition); }
         function onWidthChanged() { Qt.callLater(toolbar.keepInBounds); }
         function onHeightChanged() { Qt.callLater(toolbar.keepInBounds); }
     }
