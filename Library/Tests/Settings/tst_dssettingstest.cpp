@@ -53,10 +53,10 @@ class DsSettingsTest : public QObject
     void init();
     void cleanup();
 
-    // Registry (replaces getSettingsOrCreate / forgetSettings)
     // Path variables
-    void environment_localShouldFollowTheDocumentsLocation();
+    void environment_localShouldUseSharedUserData();
 
+    // Registry (replaces getSettingsOrCreate / forgetSettings)
     void registry_addForgetAndFind();
     void registry_findShouldReturnTheDefaultForAnUnknownFile();
 
@@ -2041,19 +2041,38 @@ void DsSettingsTest::registryBind_deferred_shouldNotResolveOnAnUnrelatedFile()
     QCOMPARE(calls, 2);
 }
 
-// %DOCUMENTS% and %LOCAL% must use the Documents folder the OS reports, which on
-// Windows follows a Documents folder moved to another drive (as the log folder
-// does), not <home>/Documents.
-void DsSettingsTest::environment_localShouldFollowTheDocumentsLocation()
+// %DOCUMENTS% stays literal; %LOCAL% is shared across applications for this user.
+void DsSettingsTest::environment_localShouldUseSharedUserData()
 {
-    // DsEnvironment falls back to <home>/Documents when the OS reports no Documents folder.
-    QString documents = QDir::cleanPath(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+    QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     if (documents.isEmpty())
-        documents = QDir::cleanPath(QDir::homePath() + QStringLiteral("/Documents"));
-    const QString expected  = documents + QStringLiteral("/downstream");
+        documents = QDir::homePath() + QStringLiteral("/Documents");
+    documents = QDir::cleanPath(documents);
+
+    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    QVERIFY(!dataRoot.isEmpty());
+    const QString expected = QDir::cleanPath(QDir(dataRoot).filePath("Downstream"));
 
     QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%DOCUMENTS%")), documents);
+#ifdef Q_OS_IOS
+    QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%LOCAL%")),
+             QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+#else
     QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%LOCAL%")), expected);
+    QVERIFY(QDir::isAbsolutePath(expected));
+    QCOMPARE(dsqt::DsEnvironment::contractPath(expected + QStringLiteral("/cache/project")),
+             QStringLiteral("%LOCAL%/cache/project"));
+
+    // Different application/organization names must not split the shared root.
+    const QString appName = QCoreApplication::applicationName();
+    const QString organization = QCoreApplication::organizationName();
+    QCoreApplication::setApplicationName(QStringLiteral("DsQtOtherApplication"));
+    QCoreApplication::setOrganizationName(QStringLiteral("DsQtOtherOrganization"));
+    const QString otherDataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    QCoreApplication::setApplicationName(appName);
+    QCoreApplication::setOrganizationName(organization);
+    QCOMPARE(otherDataRoot, dataRoot);
+#endif
 }
 
 // ── SettingsTreeModel ────────────────────────────────────────────────────────

@@ -15,8 +15,12 @@ defaults are used.
 When no `logging.ini` is found the logger writes to:
 
 ```
-<Documents>/downstream/logs/<AppName>/<AppName>.log.txt
+%LOCAL%/logs/<AppName>/<AppName>.log.txt
 ```
+
+On Windows, `%LOCAL%` is normally `C:/Users/<USER>/AppData/Local/Downstream`.
+Open it through **Tools > Open Data Folder** (press **E** to show the menu).
+Existing logs in Documents are retained; see the [migration instructions](settings_guide.md#migrating-existing-documents-data).
 
 With the following defaults:
 
@@ -57,7 +61,7 @@ async=true                ; Write log messages on a background thread
 ;   Full path : C:/logs/myapp/output.log.txt   -> used as-is
 ;   Directory : C:/logs/myapp                   -> <AppName>.log.txt is appended
 ;   Omitted   :                                 -> falls back to the default path
-; The path supports DsEnv variable expansion (e.g. %APP%, %DOCUMENTS%).
+; The path supports DsEnv variable expansion (e.g. %APP%, %LOCAL%, %DOCUMENTS%).
 path=
 ```
 
@@ -159,7 +163,7 @@ The `path` key accepts three forms:
    ```
 3. **Empty / commented out** -- the built-in default path is used:
    ```
-   <Documents>/downstream/logs/<AppName>/<AppName>.log.txt
+   %LOCAL%/logs/<AppName>/<AppName>.log.txt
    ```
 
 Intermediate directories are created automatically.
@@ -231,7 +235,7 @@ log viewer for three logs:
 |---|---|---|
 | Application | `C` | The application's own log file (see above). |
 | BridgeSync | `?` | `logs/bridgesync.log` in `engine.resource.location`. |
-| AppHost | `Ctrl+L, Ctrl+H` | The `appHost.logFile` setting in `engine.toml`, by default `%DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log`, where DsAppHost writes it. |
+| AppHost | `Ctrl+L, Ctrl+H` | The `appHost.logFile` setting in `engine.toml`, by default the legacy `%DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log`. Set it to match AppHost's writer if that service is configured to use another location. |
 
 The viewer keeps the last 200,000 lines of the file. With auto-scroll on
 (the default), it scrolls to the newest line whenever lines are added. It

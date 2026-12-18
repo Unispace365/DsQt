@@ -471,7 +471,7 @@ DsQt supports path variable expansion for portable configurations:
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `%APP%` | Application folder | `C:/MyApp/` |
-| `%LOCAL%` | User's downstream documents folder | `Documents/downstream/` |
+| `%LOCAL%` | Downstream data shared by applications for this user | `C:/Users/Name/AppData/Local/Downstream/` |
 | `%DOCUMENTS%` | User's Documents folder | `C:/Users/Name/Documents/` |
 | `%SHARED%` | Shared/ProgramData folder | `C:/ProgramData/Downstream/` |
 | `%PP%` | Project path (from `engine.project_path`) | `my_project` |
@@ -479,7 +479,24 @@ DsQt supports path variable expansion for portable configurations:
 | `%RES%` | Resolved resource location (from `engine.resource.location`) | `file:///C:/.../resources/` |
 | `%ENV%(VAR)` | Environment variable | `%ENV%(HOME)` |
 
-`%DOCUMENTS%` is the Documents folder the operating system reports, so on Windows it follows a Documents folder that was moved to another drive. The log files and BridgeSync use the same folder. `%LOCAL%` is always its `downstream` subfolder. Older DsQt versions always used `<home>/Documents/downstream`; if that folder still has content while Documents is elsewhere, DsQt logs a warning, because files there (such as settings overrides) are no longer read. Move what you still need.
+`%DOCUMENTS%` is the Documents folder the operating system reports, including a moved or redirected Documents folder. If no Documents location is available, DsQt uses `<home>/Documents`.
+
+On desktop, `%LOCAL%` is `QStandardPaths::writableLocation(GenericDataLocation)/Downstream`: `AppData/Local/Downstream` on Windows, `~/Library/Application Support/Downstream` on macOS, and normally `~/.local/share/Downstream` on Linux. It has no application-name suffix, so applications running as the same user share the folder. `%SHARED%` keeps its existing meaning. On iOS, `%LOCAL%` continues to use the application's sandbox `AppDataLocation`.
+
+Default application logs are under `%LOCAL%/logs/<AppName>`. For CMS content, use matching `engine.resource.location` and `engine.bridgesync.connection.directory` paths under `%LOCAL%`. DsQt expands the configured BridgeSync directory before passing it to BridgeSync; it does not rewrite absolute paths or change a separately running BridgeSync installation.
+
+To open the data folder, show the application menu with **E**, then choose **Tools > Open Data Folder**. This works even when AppData is hidden in Explorer. The resolved `%LOCAL%` path is also printed at startup.
+
+### Migrating existing Documents data
+
+Earlier versions used `Documents/downstream`. DsQt checks both the OS-reported Documents folder and `<home>/Documents` for existing data and warns when either contains files. It does not move, merge, or delete those files, and `%LOCAL%` no longer reads them.
+
+1. Stop the affected applications and BridgeSync before copying databases or content.
+2. Back up the old `downstream` folder. Copy the required content, databases, and `settings/<project>` overrides into the new `%LOCAL%` folder, preserving the directory layout. Review any destination files before overwriting them, and retain the backup.
+3. Update absolute paths and explicit `%DOCUMENTS%/downstream` paths in application settings, `logging.ini`, and external BridgeSync/AppHost configuration as needed. Keep the application's resource directory and BridgeSync's destination aligned.
+4. Restart and verify content, settings overrides, logs, and a BridgeSync update. Confirm two collaborating applications running under the same user resolve the same `%LOCAL%` folder.
+
+AppHost is configured separately. Its log viewer retains `%DOCUMENTS%/downstream/common/dsapphost/logs/apphost.log` as the legacy default. If you migrate AppHost's output, set `appHost.logFile` in `engine.toml` to the matching file, for example `%LOCAL%/common/dsapphost/logs/apphost.log`.
 
 A path containing a variable that can't be resolved is dropped rather than used as-is (e.g. when building search paths before `engine.project_path` has loaded).
 
@@ -924,7 +941,7 @@ restart = true
 
 #### Paths
 
-String settings that hold a path get a **…** button at the right of the value. It opens a folder dialog or a file dialog, starting at the current value (or the nearest folder of it that exists). The chosen path is stored with a [path variable](#path-variables) where one applies: a file picked in the Documents/downstream folder becomes `%LOCAL%/…`, one in the application folder `%APP%/…`. The deepest matching folder wins, matching happens on folder boundaries only, and a path outside all of them is stored as an absolute path. A folder value that ended in `/` keeps its trailing slash.
+String settings that hold a path get a **…** button at the right of the value. It opens a folder dialog or a file dialog, starting at the current value (or the nearest folder of it that exists). The chosen path is stored with a [path variable](#path-variables) where one applies: a file picked in the shared user data folder becomes `%LOCAL%/…`, one in the application folder `%APP%/…`. The deepest matching folder wins, matching happens on folder boundaries only, and a path outside all of them is stored as an absolute path. A folder value that ended in `/` keeps its trailing slash.
 
 Paths are recognised without a schema when the value starts with one of `%APP%`, `%LOCAL%`, `%DOCUMENTS%`, `%SHARED%`, `%CFG_FOLDER%` or `%RES%`, or with a drive letter or UNC prefix (`C:/`, `\\server`), or is a `/`-rooted path that exists. Whether it is a file or a folder comes from the disk when the path exists; otherwise a trailing slash or a missing extension means folder. URLs, relative paths and plain words are left alone. A schema can say so explicitly:
 

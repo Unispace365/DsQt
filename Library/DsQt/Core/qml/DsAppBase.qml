@@ -287,7 +287,7 @@ ApplicationWindow {
 
         property DsTextFileViewer bridgeSyncLogWindow: null
         onLogsBridgeSyncTriggered: (isChecked) => {
-            let base = Ds.env.expand(engineProxy.getString("engine.resource.location", "%DOCUMENTS%/downstream"))
+            let base = Ds.env.expand(engineProxy.getString("engine.resource.location", "%LOCAL%"))
             if (!base.endsWith("/")) base += "/"
             bridgeSyncLogWindow = window.toggleLogWindow(bridgeSyncLogWindow, "bridgeSyncLog", "BridgeSync Log", base + "logs/bridgesync.log", isChecked,
                                                          (isVisible) => { windowMenuBar.logsBridgeSyncChecked = isVisible })

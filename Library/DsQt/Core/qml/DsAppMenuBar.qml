@@ -120,6 +120,14 @@ MenuBar {
         title: "Tools"
         width: 200
         Action {
+            text: qsTr("Open Data Folder")
+            onTriggered: {
+                if (!Qt.openUrlExternally(Ds.env.expandUrl("%LOCAL%")))
+                    console.warn("Could not open data folder:", Ds.env.expand("%LOCAL%"))
+            }
+        }
+
+        Action {
             id: settingsAction
             checkable: true
             text: "Settings"
