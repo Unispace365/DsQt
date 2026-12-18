@@ -6,6 +6,8 @@ import Dsqt.Waffles
 // Drawing/controller contract. Visual controls receive this object as signalObject.
 Item {
     id: board
+    property string controllerPosition: "right"
+    property real controllerCenterBias: 0
     property bool shown: true
     property list<DsControlSet> controls
     property var model: null

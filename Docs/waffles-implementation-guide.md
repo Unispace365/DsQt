@@ -991,6 +991,32 @@ remain available. The adapter observes settings rebuilds; an already-open playli
 retains its slide descriptors, so reopen it after editing layout configuration.
 Native schema and content validation remain separate steps.
 
+### Controller opening position
+
+`waffles.controllerPosition` sets the opening position for fullscreen media,
+presentation, and whiteboard controllers (default: `"bottom"`). Override it with
+`waffles.fullscreen.controllerPosition`, `waffles.presentation.controllerPosition`,
+or `waffles.whiteboard.controllerPosition`.
+
+Values are `top`, `bottom`, `left`, `right`, `top-left`, `top-right`, `bottom-left`,
+and `bottom-right`. A single edge centers the controller along that edge. Omitted
+or invalid overrides inherit the global value; an invalid global value falls back
+to `bottom`. Placement includes the controller's full bar and collapse tab, uses
+the existing scaled edge margins, and stays within the available stage bounds.
+Each reopen reapplies the configured position; controllers remain draggable while
+open. Standalone whiteboards retain their default right-edge placement unless
+`controllerPosition` is supplied.
+
+`waffles.controllerCenterBias` moves the controller from its configured opening
+position toward the stage center: `0` keeps the normal position, `0.5` moves
+halfway, and `1` centers the complete controller. The default is `0` and values
+are clamped to `0–1`. Override it independently of position using
+`waffles.fullscreen.controllerCenterBias`,
+`waffles.presentation.controllerCenterBias`, or
+`waffles.whiteboard.controllerCenterBias`; omitted overrides inherit the global
+value. Standalone controllers expose `openingCenterBias`, and standalone
+whiteboards expose `controllerCenterBias`. Changes take effect on the next open.
+
 ### Configure appearance
 
 Load `waffles_settings.toml` through `[engine.extra].app_settings`. Waffles reads

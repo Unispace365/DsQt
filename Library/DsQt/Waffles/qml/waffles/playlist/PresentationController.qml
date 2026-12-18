@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "../ControllerPlacement.js" as ControllerPlacement
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Effects
@@ -14,8 +15,8 @@ import Dsqt.Waffles
 // next · close.
 //
 // Origin (0,0) = the collapse-tab centre; the bar's LEFT EDGE sits at the origin so the tab
-// straddles the bar's left edge and stays put when collapsing. Positioned by x/y (set on first
-// show), draggable thereafter, clamped to the parent. Panels are a solid frosted tint (a playlist
+// straddles the bar's left edge and stays put when collapsing. Positioned by x/y on each
+// show, draggable thereafter, clamped to the parent. Panels are a solid frosted tint (a playlist
 // is full-stage opaque content, so there's no cross-layer glass to sample like the FS controller).
 Item {
     id: pc
@@ -68,17 +69,23 @@ Item {
     opacity: shown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
 
-    // Place centred near the bottom on first show (origin is the tab centre, so offset left by half
-    // the bar). Draggable thereafter.
+    // Reapply opening placement on show; dragging remains free afterward.
+    property string openingPosition: "bottom"
+    property real openingCenterBias: 0
     property bool _placed: false
     onShownChanged: {
-        if (shown && !_placed && parent) {
-            x = Math.round(parent.width / 2 - barWidth / 2);
-            y = Math.round(parent.height - barHeight / 2 - sizing.metric("presentationBottomMargin", 120));
+        if (shown && parent) {
+            const left = tabSize / 2;
+            const height = Math.max(barHeight, tabSize);
+            const point = ControllerPlacement.position(parent.width, parent.height,
+                barWidth + left, height, openingPosition, sizing.metric("presentationBottomMargin", 120), openingCenterBias);
+            x = point.x + left;
+            y = point.y + height / 2;
             _placed = true;
         }
         keepInBounds();
     }
+
     function keepInBounds() {
         if (!pc._placed || !pc.parent) return;
         pc.x = Math.max(pc._left, Math.min(pc.parent.width - pc._right, pc.x));

@@ -6,7 +6,10 @@ import Dsqt.Waffles
 
 DsWhiteboard {
     id: board
-    controls: [WhiteboardControls {}]
+    controls: [WhiteboardControls {
+        openingPosition: board.controllerPosition
+        openingCenterBias: board.controllerCenterBias
+    }]
     onSaveRequested: saveDialog.open()
     onSaveFailed: (file, message) => {
         errorDialog.text = message;

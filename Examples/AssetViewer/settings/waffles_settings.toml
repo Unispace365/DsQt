@@ -8,6 +8,11 @@
 # Controls fade out after this many seconds of no interaction with the viewer, and return on
 # touch/interaction. 0 disables auto-hide.
 controlsIdleSeconds = 4
+# Opening position shared by fullscreen, presentation, and whiteboard controllers.
+# top | bottom | left | right | top-left | top-right | bottom-left | bottom-right
+controllerPosition = "bottom"
+# 0 = normal edge/corner position, 0.5 = halfway to center, 1 = screen center.
+controllerCenterBias = 0.0
 
 # On-screen (Qt Virtual Keyboard) settings. Read by DsVirtualKeyboard.
 [waffles.keyboard]
@@ -94,6 +99,9 @@ fontSizeOffset = 0.0
 # Fullscreen: a viewer fits the stage minus this margin, over a scrim that blocks the rest of
 # the UI. The scrim is blurred when the viewer's glass is on, else a tint at scrimOpacity.
 [waffles.fullscreen]
+# Optional override of waffles.controllerPosition.
+#controllerPosition = "top-right"
+#controllerCenterBias = 0.5
 margin = 0
 scrimOpacity = 0.9
 scrimBlurTintOpacity = 0.8
@@ -102,6 +110,14 @@ scrimBlurTintOpacity = 0.8
 # glass. Uncomment to give the fullscreen scrim its own, different blur.
 #scrimBlur    = 0.7
 #scrimBlurMax = 48
+
+[waffles.presentation]
+#controllerPosition = "bottom-left"
+#controllerCenterBias = 0.5
+
+[waffles.whiteboard]
+#controllerPosition = "left"
+#controllerCenterBias = 0.5
 
 # Circular-menu interface sizing relative to the owning stage.
 [waffles.quickMenu]

@@ -50,6 +50,7 @@ qt_add_qml_module(Waffles
         whiteboard/dsWhiteboardCanvas.h
         whiteboard/dsWhiteboardCanvas.cpp
     QML_FILES
+        qml/waffles/ControllerPlacement.js
         qml/waffles/DsWaffleQuickMenu.qml
         qml/waffles/DsQuickMenuActions.qml
 
