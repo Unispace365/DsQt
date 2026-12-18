@@ -3,6 +3,7 @@
 #include "settings/dsSettings.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
 #include <QStandardPaths>
@@ -360,16 +361,52 @@ void DsEnvironment::initialize() {
     if (!QDir().mkpath(sDocumentsDownstream))
         qFatal("Cannot create Downstream data directory");
 #else
-        // documents
-    sDocuments = QStandardPaths::locate(
-        QStandardPaths::HomeLocation,
-        "Documents",
-        QStandardPaths::LocateDirectory);
+    // %DOCUMENTS% always names the OS Documents folder, including redirection.
+    sDocuments = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 
-        // documents/downstream
-    QDir documents(sDocuments);
-    sDocumentsDownstream =
-        QDir::cleanPath(documents.filePath("downstream"));
+    // writableLocation() returns an empty string when the OS cannot say where
+    // Documents is. Never let that become a path relative to the working
+    // directory: fall back to <home>/Documents (homePath() is always absolute).
+    if (sDocuments.isEmpty()) {
+        sDocuments = QDir::homePath() + QStringLiteral("/Documents");
+        qCWarning(lgEnv).noquote() << "%DOCUMENTS%: the OS reports no Documents folder; using" << sDocuments;
+    }
+    sDocuments = QDir::cleanPath(sDocuments);
+
+    // %LOCAL% is shared by applications running as this user. On Windows this
+    // is AppData/Local/Downstream, without an application-specific suffix.
+    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (dataRoot.isEmpty() || !QDir::isAbsolutePath(dataRoot))
+        qFatal("Cannot determine an absolute shared user data directory");
+    sDocumentsDownstream = QDir::cleanPath(QDir(dataRoot).filePath("Downstream"));
+    if (!QDir().mkpath(sDocumentsDownstream))
+        qCWarning(lgEnv).noquote() << "Cannot create %LOCAL% data directory:" << sDocumentsDownstream;
+    qCInfo(lgEnv).noquote() << "%LOCAL%:" << sDocumentsDownstream;
+
+    // Detect both previous roots without moving, merging, or deleting user data.
+    const QStringList previousRoots{
+        QDir::cleanPath(QDir(sDocuments).filePath("downstream")),
+        QDir::cleanPath(QDir::homePath() + QStringLiteral("/Documents/downstream"))
+    };
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity pathCase = Qt::CaseSensitive;
+#endif
+    QStringList checkedRoots{sDocumentsDownstream};
+    for (const QString& previousRoot : previousRoots) {
+        if (checkedRoots.contains(previousRoot, pathCase))
+            continue;
+        checkedRoots.append(previousRoot);
+        if (QFileInfo(previousRoot).isDir()
+            && !QDir(previousRoot).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+            qCWarning(lgEnv).noquote()
+                << "Previous Downstream data exists at" << previousRoot << "; %LOCAL% now uses"
+                << sDocumentsDownstream
+                << ". Stop DsQt and BridgeSync, back up the old folder, copy the required data to the new folder,"
+                   " and update any absolute paths before restarting. No files have been moved.";
+        }
+    }
 #endif
 
 

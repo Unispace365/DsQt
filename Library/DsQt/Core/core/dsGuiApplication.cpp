@@ -10,7 +10,6 @@
 #include <QFileInfo>
 #include <QQuickWindow>
 #include <QSettings>
-#include <QStandardPaths>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -91,8 +90,7 @@ void DsGuiApplication::initializeLogging()
                             ? QFileInfo(applicationFilePath()).baseName()
                             : applicationName();
     const QString defaultLogName = appName + QStringLiteral(".log.txt");
-    const QString defaultLogDir  = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
-                                   + QStringLiteral("/downstream/logs/") + appName;
+    const QString defaultLogDir  = DsEnv::expandq(QStringLiteral("%LOCAL%/logs")) + QStringLiteral("/") + appName;
     const QString defaultLogPath = defaultLogDir + QStringLiteral("/") + defaultLogName;
 
     const QString iniPath = DsEnv::expandq(QStringLiteral("%APP%/settings/logging.ini"));

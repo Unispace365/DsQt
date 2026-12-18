@@ -34,7 +34,7 @@ class DsEnvironment {
      *
      * Supported variables:
      * - %APP% -- expanded to the application folder
-     * - %LOCAL% -- expanded to the downstream documents folder
+     * - %LOCAL% -- expanded to the shared user data folder (AppData/Local/Downstream on Windows)
      * - %PP% -- expands to the project path, e.g., "%LOCAL%/cache/%PP%/images/"
      * - %CFG_FOLDER% -- expands to the configuration folder, if it exists
      * - %DOCUMENTS% -- expands to the current user documents folder
@@ -49,7 +49,7 @@ class DsEnvironment {
      *
      * Supported variables:
      * - %APP% -- expanded to the application folder
-     * - %LOCAL% -- expanded to the downstream documents folder
+     * - %LOCAL% -- expanded to the shared user data folder (AppData/Local/Downstream on Windows)
      * - %PP% -- expands to the project path, e.g., "%LOCAL%/cache/%PP%/images/"
      * - %CFG_FOLDER% -- expands to the configuration folder, if it exists
      * - %DOCUMENTS% -- expands to the current user documents folder
@@ -81,7 +81,7 @@ class DsEnvironment {
      */
     static QString contract(QString path);
 
-    /// A path variable and the folder it stands for, e.g. {"%LOCAL%", "C:/Users/me/Documents/downstream"}.
+    /// A path variable and the folder it stands for, e.g. {"%LOCAL%", "C:/Users/me/AppData/Local/Downstream"}.
     using PathVariable = std::pair<QString, QString>;
 
     /**
@@ -97,8 +97,8 @@ class DsEnvironment {
      * @brief Rewrites an absolute path to start with the variable of the deepest
      * root folder that contains it.
      *
-     * "C:/Users/me/Documents/downstream/cache" becomes "%LOCAL%/cache" rather than
-     * "%DOCUMENTS%/downstream/cache". Unlike contract(), only the start of the path
+     * "C:/Users/me/AppData/Local/Downstream/cache" becomes "%LOCAL%/cache".
+     * Unlike contract(), only the start of the path
      * is ever replaced, and only on a folder boundary ("Documents2" does not match
      * "Documents"); either slash is accepted, case is ignored on Windows, and the
      * result uses forward slashes. A trailing slash is kept. A path outside every
@@ -227,9 +227,9 @@ class DsEnvironment {
     static SettingsFile* appSettings();
 
     /**
-     * @brief Retrieves the downstream documents folder path.
+     * @brief Retrieves the %LOCAL% data folder (legacy method name).
      *
-     * @return The path to the downstream documents folder.
+     * @return The shared user data folder, or the application's sandbox data folder on iOS.
      */
     static QString getDownstreamDocumentsFolder();
 

@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QStandardPaths>
 
 // ---------------------------------------------------------------------------
 // Migrated from the removed dsqt::DsSettings / dsqt::DsSettingsRef API to the
@@ -51,6 +52,9 @@ class DsSettingsTest : public QObject
     void cleanupTestCase();
     void init();
     void cleanup();
+
+    // Path variables
+    void environment_localShouldUseSharedUserData();
 
     // Registry (replaces getSettingsOrCreate / forgetSettings)
     void registry_addForgetAndFind();
@@ -2035,6 +2039,40 @@ void DsSettingsTest::registryBind_deferred_shouldNotResolveOnAnUnrelatedFile()
 
     dsqt::Settings::add("test_settings");
     QCOMPARE(calls, 2);
+}
+
+// %DOCUMENTS% stays literal; %LOCAL% is shared across applications for this user.
+void DsSettingsTest::environment_localShouldUseSharedUserData()
+{
+    QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (documents.isEmpty())
+        documents = QDir::homePath() + QStringLiteral("/Documents");
+    documents = QDir::cleanPath(documents);
+
+    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    QVERIFY(!dataRoot.isEmpty());
+    const QString expected = QDir::cleanPath(QDir(dataRoot).filePath("Downstream"));
+
+    QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%DOCUMENTS%")), documents);
+#ifdef Q_OS_IOS
+    QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%LOCAL%")),
+             QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+#else
+    QCOMPARE(dsqt::DsEnvironment::expandq(QStringLiteral("%LOCAL%")), expected);
+    QVERIFY(QDir::isAbsolutePath(expected));
+    QCOMPARE(dsqt::DsEnvironment::contractPath(expected + QStringLiteral("/cache/project")),
+             QStringLiteral("%LOCAL%/cache/project"));
+
+    // Different application/organization names must not split the shared root.
+    const QString appName = QCoreApplication::applicationName();
+    const QString organization = QCoreApplication::organizationName();
+    QCoreApplication::setApplicationName(QStringLiteral("DsQtOtherApplication"));
+    QCoreApplication::setOrganizationName(QStringLiteral("DsQtOtherOrganization"));
+    const QString otherDataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    QCoreApplication::setApplicationName(appName);
+    QCoreApplication::setOrganizationName(organization);
+    QCOMPARE(otherDataRoot, dataRoot);
+#endif
 }
 
 // ── SettingsTreeModel ────────────────────────────────────────────────────────
