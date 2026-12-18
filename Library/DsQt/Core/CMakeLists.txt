@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.29)
 
+# A pointer file is valid resource input to rcc but cannot render as an SVG.
+file(GLOB_RECURSE _core_svg_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/*.svg")
+foreach(_asset IN LISTS _core_svg_assets)
+    file(STRINGS "${_asset}" _first_line LIMIT_COUNT 1)
+    if(_first_line STREQUAL "version https://git-lfs.github.com/spec/v1")
+        message(FATAL_ERROR "Git LFS asset is not materialized: ${_asset}. Run git lfs pull before building DsQt.")
+    endif()
+endforeach()
+
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/core/dsVersion.h.in
     ${CMAKE_CURRENT_BINARY_DIR}/core/dsVersion.h
@@ -18,6 +27,7 @@ qt_add_qml_module(Core
     VERSION 1.0
     OUTPUT_TARGETS CoreTargets
     QML_FILES
+        qml/ui/DsMouseTouchOverlay.qml
         qml/ui/DsQuickMenuHost.qml
         qml/ui/DsQuickMenuTouchHost.qml
         #qml/bridge/DsBridgeQueryControls.qml
@@ -50,6 +60,7 @@ qt_add_qml_module(Core
         core/dsQmlPathHelper.h
         core/dsQmlTextMeasurer.h
         core/dsReloadUrlInterceptor.h core/dsReloadUrlInterceptor.cpp
+        core/dsToolWindow.h core/dsToolWindow.cpp
         model/dsContentModel.cpp model/dsContentModel.h
         model/dsQmlTextFileModel.cpp model/dsQmlTextFileModel.h
         model/dsResource.cpp model/dsResource.h
@@ -60,8 +71,10 @@ qt_add_qml_module(Core
         settings/dsSettingsTreeModel.cpp settings/dsSettingsTreeModel.h
         settings/dsSettingsUtils.h
         settings/dsSettingsViewerWidget.cpp settings/dsSettingsViewerWidget.h
+        settings/dsTomlEditor.cpp settings/dsTomlEditor.h
         settings/dsQmlSettingsProxy.cpp settings/dsQmlSettingsProxy.h
         settings/dsQmlSettingsViewerHelper.cpp settings/dsQmlSettingsViewerHelper.h
+        ui/dsQmlMouseTouch.h ui/dsQmlMouseTouch.cpp
         ui/dsQmlClock.h ui/dsQmlClock.cpp
         ui/dsQmlClusterManager.h ui/dsQmlClusterManager.cpp
         ui/dsQmlClusterView.h ui/dsQmlClusterView.cpp
@@ -120,6 +133,14 @@ qt_target_qml_sources(Core
     RESOURCES
         "${CMAKE_CURRENT_BINARY_DIR}/.qsb/shaders/dsMultiEffect.frag.qsb"
 )
+
+# Settings viewer schema for the settings this module reads (see
+# SettingsFile::librarySchemaPaths): served at :/qt/qml/Dsqt/Core/schema/.
+qt_target_qml_sources(Core
+    RESOURCES
+        schema/engine.schema.toml
+        schema/configuration.schema.toml
+)
 set(CoreTargets ${CoreTargets} PARENT_SCOPE)
 
 target_link_libraries(Core PUBLIC 
@@ -149,7 +170,7 @@ target_include_directories(Core
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(Core PRIVATE tomlplusplus::tomlplusplus)
+target_link_libraries(Core PRIVATE tomlplusplus::tomlplusplus Qt6::GuiPrivate)
 
 
 # Prefix the installed library file so it cannot collide with another port in

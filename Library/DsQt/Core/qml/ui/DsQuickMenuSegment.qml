@@ -26,7 +26,11 @@ Item {
     readonly property real labelRadius: (innerRadius + outerRadius) * 0.5
     readonly property real labelX: width * 0.5 + Math.cos(middleAngle) * labelRadius
     readonly property real labelY: height * 0.5 + Math.sin(middleAngle) * labelRadius
-    readonly property real labelInset: 6
+    readonly property real labelInset: config?.labelInset ?? 6
+    readonly property real labelSpacing: config?.labelSpacing ?? 4
+    readonly property real borderWidth: config?.borderWidth ?? 4
+    readonly property real highlightWidth: config?.highlightWidth ?? 8
+    readonly property real highlightInset: config?.highlightInset ?? 2
     readonly property real labelHalfAngle: Math.min(180, Math.max(0, sweepAngle)) * Math.PI / 360
     readonly property real labelClearance: Math.max(0, Math.min(
         (outerRadius - innerRadius) * 0.5, labelRadius * Math.sin(labelHalfAngle)) - labelInset)
@@ -86,7 +90,7 @@ Item {
     // Qt 6.12's Canvas2D technology preview renders through Qt Canvas Painter / QRhi.
     Canvas2D {
         id: canvas
-        readonly property real padding: 24
+        readonly property real padding: Math.max(root.config?.paintPadding ?? 24, root.highlightWidth * 2)
         x: -padding
         y: -padding
         width: root.width + padding * 2
@@ -119,23 +123,23 @@ Item {
             ctx.fillStyle = "#cc191f25"
             ctx.fill()
             ctx.strokeStyle = "#2E3439"
-            ctx.lineWidth = 4
+            ctx.lineWidth = root.borderWidth
             ctx.stroke()
 
             if (root.highlightOpacity > 0) {
                 ctx.beginPath()
-                ctx.arc(cx, cy, Math.max(0, root.outerRadius - 2), start, end, false)
-                ctx.moveTo(cx + Math.cos(start) * (root.innerRadius + 2),
-                           cy + Math.sin(start) * (root.innerRadius + 2))
-                ctx.arc(cx, cy, root.innerRadius + 2, start, end, false)
+                ctx.arc(cx, cy, Math.max(0, root.outerRadius - root.highlightInset), start, end, false)
+                ctx.moveTo(cx + Math.cos(start) * (root.innerRadius + root.highlightInset),
+                           cy + Math.sin(start) * (root.innerRadius + root.highlightInset))
+                ctx.arc(cx, cy, root.innerRadius + root.highlightInset, start, end, false)
                 ctx.strokeStyle = root.highlightColor
                 ctx.globalAlpha = root.highlightOpacity * 0.45
                 ctx.antialias = 10
-                ctx.lineWidth = 8
+                ctx.lineWidth = root.highlightWidth
                 ctx.stroke()
                 ctx.globalAlpha = root.highlightOpacity
                 ctx.antialias = 1
-                ctx.lineWidth = 4
+                ctx.lineWidth = root.borderWidth
                 ctx.stroke()
             }
         }
@@ -147,6 +151,9 @@ Item {
     onSweepAngleChanged: canvas.requestPaint()
     onHighlightOpacityChanged: canvas.requestPaint()
     onHighlightColorChanged: canvas.requestPaint()
+    onBorderWidthChanged: canvas.requestPaint()
+    onHighlightWidthChanged: canvas.requestPaint()
+    onHighlightInsetChanged: canvas.requestPaint()
     onVisibleChanged: {
         if (visible)
             canvas.requestPaint()
@@ -169,11 +176,11 @@ Item {
         readonly property real iconHeight: hasIcon ? (root.entry?.iconHeight ?? icon.implicitHeight) : 0
         readonly property real iconScale: iconWidth > 0 && iconHeight > 0
             ? Math.min(1, width / iconWidth, height * 0.45 / iconHeight) : 0
-        readonly property real spacing: hasIcon ? Math.min(4, height * 0.06) : 0
+        readonly property real spacing: hasIcon ? Math.min(root.labelSpacing, height * 0.06) : 0
         readonly property real contentHeight: icon.height + spacing + labelText.contentHeight
 
         height: Math.min(Math.SQRT2 * root.labelClearance,
-            iconHeight + (hasIcon ? 4 : 0) + labelMetrics.height * 2)
+            iconHeight + (hasIcon ? root.labelSpacing : 0) + labelMetrics.height * 2)
         width: root.labelWidth(height)
         x: root.labelX - width * 0.5
         y: root.labelY - height * 0.5
@@ -198,7 +205,7 @@ Item {
             id: labelText
             objectName: "quickMenuLabelText"
             color: "#bbbbbb"
-            font.pixelSize: root.config?.fontSize ?? 8
+            font.pixelSize: root.entry?.fontSize ?? root.config?.fontSize ?? 8
             font.family: root.config?.fontFamily ?? "Helvetica Nueue"
             font.weight: root.config?.fontWeight ?? 400
             horizontalAlignment: Text.AlignHCenter
@@ -210,14 +217,14 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             fontSizeMode: Text.Fit
-            minimumPixelSize: Math.min(8, font.pixelSize)
+            minimumPixelSize: Math.min(root.config?.minimumFontSize ?? 8, font.pixelSize)
             elide: Text.ElideRight
         }
     }
 
     Item {
-        width: 24
-        height: 24
+        width: root.config?.arrowSize ?? 24
+        height: width
         x: root.width * 0.5 + Math.cos(root.middleAngle) * root.innerRadius * 0.9 - width * 0.5
         y: root.height * 0.5 + Math.sin(root.middleAngle) * root.innerRadius * 0.9 - height * 0.5
         rotation: root.startAngle + root.sweepAngle * 0.5
@@ -228,7 +235,7 @@ Item {
             id: arrow
             anchors.fill: parent
             source: root.arrowSource
-            sourceSize: Qt.size(24, 24)
+            sourceSize: Qt.size(width, height)
             visible: false
         }
         MultiEffect {

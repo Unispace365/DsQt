@@ -6,6 +6,14 @@ import Dsqt.Waffles
 Item {
     id: root
     property var slide: null
+    property Item stage: null
+    property bool adjustFontSize: slide?.adjustFontSize === true
+    DsSizing { id: typography; baseSizing: root.stage?.sizing ?? null }
+    function authoredFontSize(size) {
+        return root.adjustFontSize ? typography.offsetFontSize(size) : size;
+    }
+    property bool managesStageViewers: true
+    property int slideChangeDuration: 500
     property bool active: true
     property bool paused: false
     property bool playbackSuspended: false
@@ -51,7 +59,81 @@ Item {
     }
     onMissingFrameChanged: Qt.callLater(root._reportMissingFrame)
     onFrameUidChanged: Qt.callLater(root._reportMissingFrame)
-    onSlideChanged: Qt.callLater(root._reportMissingFrame)
+    onSlideChanged: {
+        Qt.callLater(root._reportMissingFrame);
+        Qt.callLater(root._syncMedia);
+    }
+    property var _mediaItems: []
+    property bool _changingSlide: false
+    property bool _ready: false
+    signal slideChangeFinished()
+    function beginSlideChange() {
+        changeFinished.stop();
+        root._changingSlide = true;
+    }
+    Timer {
+        id: changeFinished
+        onTriggered: {
+            root._changingSlide = false;
+            root.slideChangeFinished();
+        }
+    }
+    function _mediaKey(media) {
+        return media && media.filepath ? JSON.stringify([String(media.filepath), media.type || ""]) : "";
+    }
+    function _syncMedia() {
+        if (!root._ready) return;
+        const entries = root.frame ? root.frame.items : [];
+        const duration = root._changingSlide || root.stage ? root.slideChangeDuration : 0;
+        const floating = root.managesStageViewers && root.active && root.stage && typeof root.stage.syncSlideViewers === "function"
+            ? root.stage.syncSlideViewers(entries, canvas, duration) : [];
+        const available = root._mediaItems.slice();
+        const next = [];
+        for (let i = 0; i < entries.length; ++i) {
+            if (floating.indexOf(i) >= 0) continue;
+            const entry = entries[i];
+            const key = root._mediaKey(entry.media);
+            const found = available.findIndex(viewer => viewer && key && root._mediaKey(viewer.item.media) === key);
+            let viewer = found >= 0 ? available.splice(found, 1)[0] : null;
+            const rect = Qt.rect(entry.x * canvas.width, entry.y * canvas.height,
+                                 entry.w * canvas.width, entry.h * canvas.height);
+            if (viewer) {
+                viewer.item = entry;
+                viewer.moveTo(rect, duration);
+            } else {
+                viewer = mediaComponent.createObject(canvas, {item: entry,
+                    x: rect.x, y: rect.y, width: rect.width, height: rect.height});
+                if (!viewer) {
+                    console.warn("[DsCustomLayoutTemplate] Failed to create media", entry.uid);
+                    continue;
+                }
+            }
+            viewer.z = i;
+            next.push(viewer);
+        }
+        root._mediaItems = next;
+        for (const viewer of available)
+            if (viewer) viewer.dismiss(duration);
+        if (root._changingSlide) {
+            changeFinished.interval = Math.max(1, duration);
+            changeFinished.restart();
+        }
+    }
+    onFrameChanged: Qt.callLater(root._syncMedia)
+    onStageChanged: Qt.callLater(root._syncMedia)
+    Component.onCompleted: {
+        root._ready = true;
+        root._syncMedia();
+    }
+    Component {
+        id: mediaComponent
+        DsCustomLayoutMedia {
+            active: root.active && !root.missingFrame
+            paused: root.paused
+            playbackSuspended: root.playbackSuspended
+            onContentRequested: target => root.contentRequested(target)
+        }
+    }
     readonly property bool hasBackground: !!(layout && layout.background && layout.background.filepath)
     signal contentRequested(var target)
 
@@ -108,7 +190,7 @@ Item {
                 text: root.layout ? root.layout.tagline : ""
                 visible: text.length > 0
                 font.family: "Roboto"
-                font.pixelSize: Math.max(12, canvas.height * 0.021)
+                font.pixelSize: root.authoredFontSize(Math.max(12, canvas.height * 0.021))
                 font.letterSpacing: 2
                 color: DsTheme.accent
                 textFormat: Text.PlainText
@@ -118,7 +200,7 @@ Item {
                 width: parent.width
                 text: root.layout ? root.layout.headline : ""
                 font.family: "Roboto"
-                font.pixelSize: Math.max(22, canvas.height * 0.057)
+                font.pixelSize: root.authoredFontSize(Math.max(22, canvas.height * 0.057))
                 font.weight: Font.Medium
                 color: DsTheme.surfaceText
                 textFormat: Text.PlainText
@@ -129,27 +211,14 @@ Item {
                 text: root.layout ? root.layout.subHeadline : ""
                 visible: text.length > 0
                 font.family: "Roboto"
-                font.pixelSize: Math.max(14, canvas.height * 0.025)
+                font.pixelSize: root.authoredFontSize(Math.max(14, canvas.height * 0.025))
                 color: DsTheme.surfaceText
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
             }
         }
 
-        Repeater {
-            model: root.frame ? root.frame.items : []
-            DsCustomLayoutMedia {
-                required property var modelData
-                item: modelData
-                active: root.active && !root.missingFrame
-                paused: root.paused
-                playbackSuspended: root.playbackSuspended
-                x: modelData.x * canvas.width
-                y: modelData.y * canvas.height
-                width: modelData.w * canvas.width
-                height: modelData.h * canvas.height
-                onContentRequested: target => root.contentRequested(target)
-            }
-        }
+        onWidthChanged: root._syncMedia()
+        onHeightChanged: root._syncMedia()
     }
 }

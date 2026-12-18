@@ -1,38 +1,55 @@
 import QtQuick
 import Dsqt.Waffles
 import QtQuick.Layouts
-import QtQuick.Effects
-import QtQuick.VectorImage
 
 DsControlSet {
     id: rightButtons
     edge: DsControlSet.Edge.RightOuter
-    width: DsTheme.dp(37)
+    width: Math.max(fullscreenButton.implicitWidth, closeButton.implicitWidth)
 
-    ColumnLayout {
-        anchors.fill: rightButtons
-        spacing: -1
-        Item {
-            Layout.fillHeight: true
-        }
+    // Tiny media windows retain access to both buttons through vertical scrolling.
+    Flickable {
+        id: viewport
+        objectName: "viewerButtonsViewport"
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: Math.max(height, buttons.implicitHeight)
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        clip: true
 
-        FullscreenButton {
-            Layout.preferredWidth: DsTheme.dp(37)
-            Layout.preferredHeight: DsTheme.dp(37)
-            Layout.alignment: Qt.AlignRight | Qt.AlignBottom
-            signalObject: rightButtons.signalObject
-            edge: rightButtons.edge
-            glass: rightButtons.glass
-        }
+        ColumnLayout {
+            id: buttons
+            width: viewport.width
+            height: viewport.contentHeight
+            spacing: rightButtons.metric("viewerButtonSpacing", -1)
+            Item { Layout.fillHeight: true }
 
-        CloseButton {
-            Layout.preferredWidth: DsTheme.dp(37)
-            Layout.preferredHeight: DsTheme.dp(37)
-            Layout.alignment: Qt.AlignRight | Qt.AlignBottom
-            signalObject: rightButtons.signalObject
-            edge: rightButtons.edge
-            glass: rightButtons.glass
+            FullscreenButton {
+                id: fullscreenButton
+                sizing: rightButtons.sizing
+                Layout.minimumWidth: implicitWidth
+                Layout.minimumHeight: implicitHeight
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: implicitHeight
+                Layout.alignment: Qt.AlignRight | Qt.AlignBottom
+                signalObject: rightButtons.signalObject
+                edge: rightButtons.edge
+                glass: rightButtons.glass
+            }
+
+            CloseButton {
+                id: closeButton
+                sizing: rightButtons.sizing
+                Layout.minimumWidth: implicitWidth
+                Layout.minimumHeight: implicitHeight
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: implicitHeight
+                Layout.alignment: Qt.AlignRight | Qt.AlignBottom
+                signalObject: rightButtons.signalObject
+                edge: rightButtons.edge
+                glass: rightButtons.glass
+            }
         }
     }
 }
-

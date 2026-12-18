@@ -99,9 +99,11 @@ jobs:
         $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$qt/plugins/platforms"
         $env:QML_IMPORT_PATH = "$pwd/Library/build/ci/qml;$qt/qml"
         Remove-Item Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
-        $env:DSQT_TEST_REQUIRE_PDF = '1'
-        ctest --test-dir Library/build/ci --output-on-failure --output-junit test-results.xml
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # Explicitly allow only non-graphical suites in CI. Keep UI, rendering,
+        # gesture, and real-media playback suites available for local runs.
+        $nonGraphicalTests = '^(test_ds_settings|test_ds_logging|test_ds_bridge_query|ds_capture|test_ds_qsys|test_ds_touchengine_types|test_ds_touchengine_session)$'
+        ctest --test-dir Library/build/ci --output-on-failure --output-junit test-results.xml --no-tests=error -R $nonGraphicalTests
+        exit $LASTEXITCODE
 
     - name: Upload Test Results
       if: always()

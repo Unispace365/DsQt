@@ -11,6 +11,48 @@ Item {
     property bool playbackSuspended: false
     readonly property bool _playbackEnabled: root.active && !root.paused && !!root.item.autoplay
 
+    function moveTo(rect, duration) {
+        placementAnimation.stop();
+        if (duration <= 0) {
+            root.scale = 1;
+            root.rotation = 0;
+            root.x = rect.x;
+            root.y = rect.y;
+            root.width = rect.width;
+            root.height = rect.height;
+            return;
+        }
+        moveX.to = rect.x;
+        moveY.to = rect.y;
+        moveW.to = rect.width;
+        moveH.to = rect.height;
+        placementAnimation.durationMs = Math.max(0, duration);
+        placementAnimation.start();
+    }
+    function dismiss(duration) {
+        root.active = false;
+        placementAnimation.stop();
+        exitAnimation.duration = Math.max(0, duration);
+        exitAnimation.start();
+    }
+    ParallelAnimation {
+        id: placementAnimation
+        property int durationMs: 0
+        NumberAnimation { target: root; property: "scale"; to: 1; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+        NumberAnimation { target: root; property: "rotation"; to: 0; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: moveX; target: root; property: "x"; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: moveY; target: root; property: "y"; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: moveW; target: root; property: "width"; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: moveH; target: root; property: "height"; duration: placementAnimation.durationMs; easing.type: Easing.InOutQuad }
+    }
+    NumberAnimation {
+        id: exitAnimation
+        target: root
+        property: "opacity"
+        to: 0
+        onFinished: root.destroy()
+    }
+
     function _syncPlayback() {
         const player = mediaView.mediaItem;
         if (!player) return;
@@ -26,7 +68,15 @@ Item {
     }
     on_PlaybackEnabledChanged: Qt.callLater(root._syncPlayback)
 
-    readonly property var media: item ? item.media : null
+    readonly property var media: root._mediaDescriptor
+    property var _mediaDescriptor: null
+    function _syncMediaDescriptor() {
+        const next = root.item ? root.item.media : null;
+        if (JSON.stringify(root._mediaDescriptor) !== JSON.stringify(next))
+            root._mediaDescriptor = next;
+    }
+    onItemChanged: root._syncMediaDescriptor()
+    Component.onCompleted: root._syncMediaDescriptor()
     readonly property var hotspots: item && item.hotspots ? item.hotspots : []
     readonly property bool movable: !!(item && item.touchEvents)
     readonly property real cropX: media && media.crop ? media.crop[0] : 0

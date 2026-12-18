@@ -89,8 +89,8 @@ are not part of the default toolbar.
 
 ## Control contract
 
-The host assigns itself to each control's `signalObject`, and supplies `model`
-and `config`. Controls bind enabled/selected states to the host properties and
+The host assigns itself to each control's `signalObject`, and supplies `model`,
+`config`, and `baseSizing`. Controls bind enabled/selected states to the host properties and
 invoke its methods. Moving or replacing controls does not replace the canvas. Declarative assignments
 to controls replace the default list rather than appending to it.
 
@@ -100,6 +100,25 @@ controls are horizontally centered; left/right controls are vertically centered.
 Both inner and outer edges are placed inside the full-stage whiteboard bounds.
 Center and CenterBack use the center position. Controls remain visible while the
 board is shown.
+
+The default toolbar reads colors and glass from `DsTheme` and dimensions and
+tooltip typography from `DsSizing`. A stage supplies its sizing context to the
+board, including optional canvas-fit compensation. A standalone board falls
+back to the theme's global defaults unless it receives a `baseSizing`.
+
+Set authored values in `stage.sizingMetrics` or in the toolbar's own `metrics`.
+For example, `whiteboardCloseButtonSize: 56` sets the close target and
+`whiteboardCloseIconSize: 24` sets its glyph. The shared minimum target defaults
+to 44 (`whiteboardMinimumTarget`). Other button and icon overrides use the same
+pattern, with roles `Move`, `Pen`, `Highlighter`, `Eraser`, `Stroke`, `Color`,
+`Background`, `Undo`, `Redo`, and `Save` where applicable. `whiteboardPanelPadding`,
+`whiteboardToolSpacing`, and `whiteboardTooltipFontSize` control layout and
+tooltip text. Toolbar sizing affects the stroke-size selector and its preview
+dots. The selected stroke widths stay in board coordinates.
+
+On narrow boards, swipe or use the scrollbar to reach the rest of the tools.
+Keyboard focus scrolls its tool into view. Move and Close stay at the ends when
+there's room for a tool between them.
 
 ## Stage integration
 

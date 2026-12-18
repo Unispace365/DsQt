@@ -19,18 +19,43 @@ import Dsqt.Waffles
 // the tab stays put when the bar appears/disappears (collapse).
 DsController {
     id: controller
+    property real uiScale: 1
+    property real textScale: 1
+    property real fontSizeOffset: 0
+    property var metrics: ({})
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: controller.viewer && controller.viewer.sizing ? controller.viewer.sizing : controller._globalSizing
+        uiScale: controller.uiScale
+        fontScale: controller.textScale
+        fontSizeOffset: controller.fontSizeOffset
+        metrics: controller.metrics
+    }
+    function dp(size) { return controller.sizing.dp(size); }
+    function metric(name, fallback) { return controller.sizing.metric(name, fallback); }
+    function fontMetric(name, fallback) { return controller.sizing.fontMetric(name, fallback); }
     interactionActive: tabPress.active || barPress.active || tabDrag.active || barDrag.active
         || fsMedia.interactionActive
 
     // Sized to the Figma spec (frame 459 × 99). The bar is inset 15 px from the frame's left so
     // the collapse tab overlaps its left edge — frame width = barWidth + tabSize/2 (459 = 444 + 15).
-    // Sizes in chrome units (DsTheme.dp) so the controller scales with uiScale.
-    property int tabSize: DsTheme.dp(30)
-    property int barWidth: DsTheme.dp(444)
-    property int barHeight: DsTheme.dp(99)
+    // Existing dimension properties stay resolved; defaults use the viewer's sizing context.
+    property int tabSize: Math.max(controller.metric("fullscreenTabSize", 30), controller.metric("fullscreenIconSize", 16))
+    readonly property real _contentLeftPadding: Math.max(controller.metric("fullscreenLeftPadding", 28),
+        tabSize / 2 + controller.metric("fullscreenTabGap", 8))
+    readonly property real _windowButtonSize: Math.max(controller.metric("fullscreenButtonSize", 24),
+        controller.metric("fullscreenIconSize", 16))
+    readonly property real _fixedContentWidth: _contentLeftPadding + controller.metric("fullscreenPadding", 10)
+        + 2 * _windowButtonSize + 2 * controller.metric("fullscreenSpacing", 8)
+    property int barWidth: Math.min(Math.max(controller.metric("fullscreenBarWidth", 444),
+        fsMedia.minimumContentWidth + _fixedContentWidth), parent
+        ? Math.max(_fixedContentWidth + (fsMedia.hasControls ? controller.metric("mediaMinimumButtonSize", 24) : 0),
+            parent.width - tabSize / 2) : Infinity)
+    property int barHeight: Math.max(controller.metric("fullscreenBarHeight", 99),
+        barContent.implicitHeight + 2 * controller.metric("fullscreenPadding", 10))
     // Per Figma: launcher/controller corners are 20 (bar) / 8 (tab) — NOT DsTheme.glassRadius.
-    property int barRadius: DsTheme.dp(20)
-    property int tabRadius: DsTheme.dp(8)
+    property int barRadius: controller.metric("fullscreenBarRadius", 20)
+    property int tabRadius: controller.metric("fullscreenTabRadius", 8)
 
     // Content extents from the origin (= tab centre / bar's left edge), for placement & clamping.
     readonly property real _left:  tabSize / 2
@@ -43,7 +68,7 @@ DsController {
     onShownChanged: {
         if (shown && !_placed && parent) {
             x = Math.round(parent.width / 2 - barWidth / 2);
-            y = Math.round(parent.height - barHeight / 2 - DsTheme.dp(120));
+            y = Math.round(parent.height - barHeight / 2 - controller.dp(120));
             _placed = true;
         }
     }
@@ -55,12 +80,12 @@ DsController {
         id: ib
         property url icon
         signal clicked()
-        implicitWidth: DsTheme.dp(24)
-        implicitHeight: DsTheme.dp(24)
+        implicitWidth: Math.max(controller.metric("fullscreenButtonSize", 24), controller.metric("fullscreenIconSize", 16))
+        implicitHeight: implicitWidth
         VectorImage {
             anchors.centerIn: parent
-            width: DsTheme.dp(16)
-            height: DsTheme.dp(16)
+            width: controller.metric("fullscreenIconSize", 16)
+            height: width
             source: ib.icon
             preferredRendererType: VectorImage.CurveRenderer
             layer.enabled: true
@@ -206,16 +231,19 @@ DsController {
         }
 
         ColumnLayout {
+            id: barContent
             anchors.fill: parent
-            anchors.margins: DsTheme.dp(10)
-            anchors.leftMargin: DsTheme.dp(28)   // clear the collapse tab (right edge at +tabSize/2) with a small buffer
-            spacing: DsTheme.dp(6)
+            anchors.margins: controller.metric("fullscreenPadding", 10)
+            anchors.leftMargin: controller._contentLeftPadding
+            spacing: controller.metric("fullscreenRowSpacing", 6)
 
             // Title row.
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: DsTheme.dp(24)
+                Layout.preferredHeight: Math.max(controller.metric("fullscreenTitleHeight", 24), titleText.implicitHeight)
                 Text {
+                    id: titleText
+                    objectName: "fullscreenViewerTitle"
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -223,7 +251,7 @@ DsController {
                     color: DsTheme.surfaceText
                     font.family: "Roboto"
                     font.weight: 100
-                    font.pixelSize: DsTheme.dp(16)
+                    font.pixelSize: controller.fontMetric("viewerTitleFontSize", 16)
                     elide: Text.ElideRight
                 }
             }
@@ -232,10 +260,13 @@ DsController {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: DsTheme.dp(8)
+                spacing: controller.metric("fullscreenSpacing", 8)
 
                 DsMediaControls {
                     id: fsMedia
+                    baseSizing: controller.sizing
+                    Layout.minimumWidth: 0
+                    Layout.minimumHeight: implicitHeight
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     chrome: false
@@ -249,15 +280,15 @@ DsController {
                 Item { Layout.fillWidth: true; visible: !fsMedia.visible }
 
                 IconBtn {
-                    Layout.preferredWidth: DsTheme.dp(24)
-                    Layout.preferredHeight: DsTheme.dp(24)
+                    Layout.minimumWidth: implicitWidth; Layout.preferredWidth: implicitWidth
+                    Layout.minimumHeight: implicitHeight; Layout.preferredHeight: implicitHeight
                     Layout.alignment: Qt.AlignVCenter
                     icon: controller.windowIcon("fullscreen.svg")
                     onClicked: if (controller.viewer) controller.viewer.toggleFullscreen()
                 }
                 IconBtn {
-                    Layout.preferredWidth: DsTheme.dp(24)
-                    Layout.preferredHeight: DsTheme.dp(24)
+                    Layout.minimumWidth: implicitWidth; Layout.preferredWidth: implicitWidth
+                    Layout.minimumHeight: implicitHeight; Layout.preferredHeight: implicitHeight
                     Layout.alignment: Qt.AlignVCenter
                     icon: controller.windowIcon("close.svg")
                     onClicked: if (controller.viewer) controller.viewer.closeRequested()

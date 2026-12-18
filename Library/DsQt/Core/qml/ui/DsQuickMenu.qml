@@ -9,8 +9,8 @@ Item {
     property list<var> model
     property var config
     property real startAngle: 0
-    property real innerRadius: 250 * 0.5
-    property real outerRadius: 460 * 0.5
+    property real innerRadius: config?.innerRadius ?? 125
+    property real outerRadius: config?.outerRadius ?? 230
     property real cInnerRadius: innerRadius
     property real cOuterRadius: outerRadius
     property string spacing: "equal" // fixed, equal
@@ -34,6 +34,9 @@ Item {
     property url closeIcon: config?.closeIcon ?? "qrc:/qt/qml/Dsqt/Core/res/quick_menu/close.svg"
     property url closePressedIcon: config?.closePressedIcon ?? "qrc:/qt/qml/Dsqt/Core/res/quick_menu/close_pressed.svg"
     property url selectionArrow: config?.selectionArrow ?? "qrc:/qt/qml/Dsqt/Core/res/quick_menu/quickMenuSelectionArrowwt.svg"
+    property real closeButtonSize: config?.closeButtonSize ?? 72
+    property real closeIconSize: config?.closeIconSize ?? 40
+    property real closePressedIconSize: config?.closePressedIconSize ?? 64
 
     signal closed()
     signal itemHighlighted(index: int, highlight: bool)
@@ -41,8 +44,8 @@ Item {
 
     state: "Off"
     visible: false
-    width: cOuterRadius * 2 + 2
-    height: cOuterRadius * 2 + 2
+    width: cOuterRadius * 2 + (config?.borderWidth ?? 2)
+    height: width
 
     transform: Translate {
         x: -root.width * 0.5
@@ -119,25 +122,42 @@ Item {
     Item {
         id: closeBtn
         objectName: "quickMenuCloseButton"
-        width: closeUp.width
-        height: closeUp.height
+        // Keep the target usable even when a custom image is unavailable.
+        width: Math.max(root.closeButtonSize, root.closeIconSize, root.closePressedIconSize)
+        height: width
         anchors.centerIn: parent
         enabled: root.state === "On"
 
-        Image {
-            id: closeUp
-            visible: !closeTapHandler.pressed
-            source: root.closeIcon
-            fillMode: Image.PreserveAspectFit
-            sourceSize: Qt.size(24, 24)
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: root.config?.closeBackgroundColor ?? "#191F25"
+            border.width: root.config?.closeBorderWidth ?? 1
+            border.color: closeTapHandler.pressed ? root.highlightColor
+                : root.config?.closeBorderColor ?? "#5D6166"
         }
 
         Image {
+            id: closeUp
+            objectName: "quickMenuCloseIcon"
+            anchors.centerIn: parent
+            width: root.closeIconSize
+            height: width
+            visible: !closeTapHandler.pressed
+            source: root.closeIcon
+            fillMode: Image.PreserveAspectFit
+            sourceSize: Qt.size(root.closeIconSize, root.closeIconSize)
+        }
+
+        Image {
+            objectName: "quickMenuClosePressedIcon"
             visible: closeTapHandler.pressed
             anchors.centerIn: parent
+            width: root.closePressedIconSize
+            height: width
             source: root.closePressedIcon
             fillMode: Image.PreserveAspectFit
-            sourceSize: Qt.size(54, 54)
+            sourceSize: Qt.size(root.closePressedIconSize, root.closePressedIconSize)
         }
 
         TapHandler {

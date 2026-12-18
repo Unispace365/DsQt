@@ -33,6 +33,12 @@ Item {
     property bool playbackSuspended: false
     // typeUid → Component map for slide templates (app-supplied; uids are schema-specific).
     property var templateByTypeUid: ({})
+    property Item templateStage: null
+    readonly property bool particleFlowWaiting: pv._front.templateItem
+        && "_managedFlow" in pv._front.templateItem && pv._front.templateItem._managedFlow
+        && !pv._front.templateItem._ownsParticleFlow
+    readonly property bool continuousParticleFlow: pv._front.templateItem
+        && "continuousParticleFlow" in pv._front.templateItem && pv._front.templateItem.continuousParticleFlow
     property Component fallbackTemplate: Component { DsMediaTemplate {} }
 
     // --- Transitions ---
@@ -50,6 +56,7 @@ Item {
     // A slide template may emit playlistRequested(item, record, or uid) for a presentation link.
     signal playlistRequested(var target)
     signal contentRequested(var target)
+    signal mediaRequested(var item, var placement)
     focus: true
 
     // --- Enter/exit crossfade (the WHOLE viewer's opacity, independent of the per-slide
@@ -58,13 +65,67 @@ Item {
     property int  fadeMs: 400
     property bool _dismissing: false
     opacity: 0
-    Behavior on opacity { NumberAnimation { duration: pv.fadeMs; easing.type: Easing.InOutQuad } }
-    function dismiss() {
+    NumberAnimation {
+        id: viewerFade
+        target: pv
+        property: "opacity"
+        duration: pv.fadeMs
+        easing.type: Easing.InOutQuad
+    }
+    function _fadeTo(value) {
+        viewerFade.stop();
+        if (pv.continuousParticleFlow) {
+            pv.opacity = value;
+        } else {
+            viewerFade.from = pv.opacity;
+            viewerFade.to = value;
+            viewerFade.start();
+        }
+    }
+    onContinuousParticleFlowChanged: {
+        if (pv.continuousParticleFlow && !pv._dismissing) {
+            viewerFade.stop();
+            pv.opacity = 1;
+        }
+    }
+    property bool _destroyAfterDismiss: false
+    signal dismissalReady()
+    function prepareDismiss() {
+        if (pv._dismissing) return;
+        pv._reusingTemplate = false;
+        const continuous = pv.continuousParticleFlow;
+        const exitMs = pv._front.beginExit();
         pv._dismissing = true;
         advanceTimer.stop();
-        pv.opacity = 0;                // Behavior fades out
-        pv.destroy(pv.fadeMs + 50);    // …then self-destroys
+        if (continuous) {
+            particleClose.start();
+        } else {
+            pv.fadeMs = Math.max(pv.fadeMs, exitMs);
+            pv._fadeTo(0);
+            fadeClose.interval = pv.fadeMs + 50;
+            fadeClose.start();
+        }
     }
+    function _finishDismiss() {
+        pv.dismissalReady();
+        if (pv._destroyAfterDismiss) pv.destroy();
+    }
+    function dismiss() {
+        pv._destroyAfterDismiss = true;
+        pv.prepareDismiss();
+    }
+    Timer {
+        id: particleClose
+        interval: 16
+        repeat: true
+        onTriggered: {
+            if (!pv.continuousParticleFlow || pv._front.templateItem.exitComplete) {
+                particleClose.stop();
+                pv._finishDismiss();
+            }
+        }
+    }
+    Timer { id: fadeClose; onTriggered: pv._finishDismiss() }
 
     // --- Navigation (loops by wrapping) ---
     function goTo(i) {
@@ -89,7 +150,9 @@ Item {
     // --- Two slots (front shows current; back receives the incoming slide during a transition). ---
     property Item _front: slotA
     property Item _back:  slotB
+    property real _effectiveTransitionDuration: pv.transitionDuration
     property bool _transitioning: false
+    property bool _reusingTemplate: false
     property bool _initialized: false
 
     component Slot: Item {
@@ -98,24 +161,46 @@ Item {
         height: pv.height
         property var slideData: null
         property bool slotActive: false
+        readonly property Item templateItem: templateLoader.status === Loader.Ready ? templateLoader.item : null
+        function beginExit() {
+            return slot.templateItem && typeof slot.templateItem.beginExit === "function"
+                ? Math.max(0, Number(slot.templateItem.beginExit()) || 0) : 0;
+        }
         Loader {
             id: templateLoader
             anchors.fill: parent
             sourceComponent: slot.slideData ? pv._templateFor(slot.slideData) : null
             onLoaded: {
                 if (!item) return;
-                item.slide = Qt.binding(() => slot.slideData);
+                if ("stage" in item) item.stage = Qt.binding(() => pv.templateStage);
                 if ("active" in item) item.active = Qt.binding(() => pv.visible && slot.slotActive && !pv._dismissing);
+                if ("managesStageViewers" in item) item.managesStageViewers = Qt.binding(() => !pv.ambient);
+                if ("slideChangeDuration" in item) item.slideChangeDuration = Qt.binding(() =>
+                    pv._transitionName(pv._slideAt(pv.index)) === "none" ? 0 : pv.transitionDuration);
                 if ("paused" in item) item.paused = Qt.binding(() => pv.paused);
                 if ("playbackSuspended" in item) item.playbackSuspended = Qt.binding(() => pv.playbackSuspended);
+                if ("remainingSeconds" in item) item.remainingSeconds = Qt.binding(() =>
+                    slot === pv._front && advanceTimer.running
+                        ? Math.max(0, advanceTimer.interval / 1000 - pv._advanceElapsed) : -1);
+                item.slide = Qt.binding(() => slot.slideData);
             }
         }
         Connections {
             target: templateLoader.status === Loader.Ready ? templateLoader.item : null
             ignoreUnknownSignals: true
+            function onSlideChangeFinished() {
+                if (slot !== pv._front || !pv._reusingTemplate || pv._dismissing) return;
+                pv._reusingTemplate = false;
+                pv._transitioning = false;
+                pv._restartAdvance();
+            }
             function onContentRequested(target) {
                 if (slot.slotActive && pv.visible && !pv._dismissing)
                     pv.contentRequested(target);
+            }
+            function onMediaRequested(item, placement) {
+                if (slot.slotActive && pv.visible && !pv._dismissing)
+                    pv.mediaRequested(item, placement);
             }
             function onPlaylistRequested(target) {
                 if (slot.slotActive && pv.visible && !pv._dismissing)
@@ -130,10 +215,10 @@ Item {
     ParallelAnimation {
         id: transAnim
         property var pendingDone: null
-        NumberAnimation { id: aBackX;  target: null; property: "x";       duration: pv.transitionDuration; easing.type: Easing.InOutQuad }
-        NumberAnimation { id: aBackO;  target: null; property: "opacity"; duration: pv.transitionDuration }
-        NumberAnimation { id: aFrontX; target: null; property: "x";       duration: pv.transitionDuration; easing.type: Easing.InOutQuad }
-        NumberAnimation { id: aFrontO; target: null; property: "opacity"; duration: pv.transitionDuration }
+        NumberAnimation { id: aBackX;  target: null; property: "x";       duration: pv._effectiveTransitionDuration; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: aBackO;  target: null; property: "opacity"; duration: pv._effectiveTransitionDuration }
+        NumberAnimation { id: aFrontX; target: null; property: "x";       duration: pv._effectiveTransitionDuration; easing.type: Easing.InOutQuad }
+        NumberAnimation { id: aFrontO; target: null; property: "opacity"; duration: pv._effectiveTransitionDuration }
         onFinished: { let cb = transAnim.pendingDone; transAnim.pendingDone = null; if (cb) cb(); }
     }
 
@@ -145,7 +230,7 @@ Item {
         pv._initialized = true;
         pv.forceActiveFocus();
         pv._restartAdvance();
-        pv.opacity = 1;                // fade the whole viewer in
+        pv._fadeTo(1);
     }
 
     // Advance to slides[index]. NOTE: read the slide via _slideAt(pv.index) directly, NOT via the
@@ -156,13 +241,31 @@ Item {
     function _advanceTo() {
         const slide = pv._slideAt(pv.index);
         if (!slide) return;
-        if (pv._transitioning) { transAnim.stop(); pv._finishTransition(); }   // snap to finish, then go
+        if (pv._transitioning && !pv._reusingTemplate) { transAnim.stop(); pv._finishTransition(); }   // snap to finish, then go
 
-        const name = pv._transitionName(slide);
+        advanceTimer.stop();
+        if (!pv.ambient && pv.templateStage && typeof pv.templateStage.prepareSlideViewers === "function")
+            pv.templateStage.prepareSlideViewers(slide);
+        const item = pv._front.templateItem;
+        if (pv.visible && item && typeof item.beginSlideChange === "function"
+                && typeof item.slideChangeFinished === "function"
+                && pv._templateFor(slide) === pv._templateFor(pv._front.slideData)) {
+            // Compatible slides share the opaque field, clock and GPU buffers. Only letters change.
+            pv._reusingTemplate = true;
+            pv._transitioning = true;
+            item.beginSlideChange();
+            pv._front.slideData = slide;
+            return;
+        }
+        pv._reusingTemplate = false;
+        pv._transitioning = false;
+        const exitMs = pv._front.beginExit();
+        const name = exitMs > 0 ? "fade" : pv._transitionName(slide);
+        pv._effectiveTransitionDuration = Math.max(pv.transitionDuration, exitMs);
         pv._back.slideData = slide;
         pv._back.slotActive = true;
 
-        if (name === "none" || !pv.visible || pv.transitionDuration <= 0) {
+        if (name === "none" || !pv.visible || pv._effectiveTransitionDuration <= 0) {
             pv._back.z = 1; pv._front.z = 0;   // incoming on top, swap instantly
             pv._back.opacity = 1; pv._back.x = 0;
             pv._finishTransition();
@@ -216,6 +319,7 @@ Item {
 
     // Promote _back → _front and reset the old front (now back) off-screen/hidden.
     function _finishTransition() {
+        pv._reusingTemplate = false;
         pv._front.slotActive = false;
         pv._front.opacity = 0; pv._front.x = 0; pv._front.slideData = null;
         const oldFront = pv._front;
@@ -227,16 +331,25 @@ Item {
 
     // --- Advance engine ---
     property real fallbackHold: 8
+    property real _advanceElapsed: 0
+    FrameAnimation {
+        running: advanceTimer.running
+        onTriggered: pv._advanceElapsed += frameTime
+    }
     Timer {
         id: advanceTimer
         repeat: false
         interval: Math.max(1, (pv.currentSlide && pv.currentSlide.holdTime > 0
-                                ? pv.currentSlide.holdTime : pv.fallbackHold)) * 1000
+                                ? pv.currentSlide.holdTime : pv.fallbackHold),
+                           pv._front.templateItem && "minimumHoldSeconds" in pv._front.templateItem
+                                ? pv._front.templateItem.minimumHoldSeconds : 0) * 1000
         onTriggered: pv.next()
     }
+    onParticleFlowWaitingChanged: if (pv._initialized) pv._restartAdvance()
     function _restartAdvance() {
         advanceTimer.stop();
-        if (!pv._dismissing && pv.ambient && pv.visible && !pv.paused && !pv.playbackSuspended && pv.count > 1 && pv.currentSlide)
+        pv._advanceElapsed = 0;
+        if (!pv._dismissing && !pv._transitioning && pv.ambient && pv.visible && !pv.paused && !pv.playbackSuspended && !pv.particleFlowWaiting && pv.count > 1 && pv.currentSlide)
             advanceTimer.start();
     }
     onAmbientChanged: pv._restartAdvance()

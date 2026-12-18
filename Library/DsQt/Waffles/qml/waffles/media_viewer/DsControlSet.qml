@@ -3,6 +3,24 @@ import Dsqt.Waffles
 
 Item {
     id: root
+    // The host supplies only the inherited context; local adjustments stay writable.
+    property DsSizing baseSizing: null
+    property real uiScale: 1
+    property real textScale: 1
+    property real fontSizeOffset: 0
+    property var metrics: ({})
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: root.baseSizing || root._globalSizing
+        uiScale: root.uiScale
+        fontScale: root.textScale
+        fontSizeOffset: root.fontSizeOffset
+        metrics: root.metrics
+    }
+    function dp(size) { return root.sizing.dp(size); }
+    function metric(name, fallback) { return root.sizing.metric(name, fallback); }
+    function metricValue(name, fallback) { return root.sizing.metricValue(name, fallback); }
+    function fontMetric(name, fallback) { return root.sizing.fontMetric(name, fallback); }
 
     // Keep background input behind the controls without covering their buttons.
     HoverHandler {

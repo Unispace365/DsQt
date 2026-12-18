@@ -44,6 +44,23 @@ glassBorderWidth = 1
 # Bump > 1 on small/dense displays (laptop) for usable touch targets; tune per screen. Layers on
 # top of DsFitView's canvas fit; media content is NOT scaled.
 uiScale = 1.0
+# Independent font adjustments for components migrated to stage sizing.
+fontScale = 1.0
+fontSizeOffset = 0.0
+
+[waffles.sizing]
+# Optional stage defaults; omit these scales to inherit [waffles.theme].
+#uiScale = 1.0
+#fontScale = 1.0
+#fontSizeOffset = 0.0
+# The host must explicitly supply stage.canvasScale before enabling compensation.
+compensateCanvasScale = false
+
+# Authored stage and viewer-chrome defaults (uncomment individual overrides).
+[waffles.sizing.metrics]
+#launcherButtonSize = 88
+#launcherButtonIconSize = 40
+#viewerButtonSize = 44
 
 # Media-viewer sizing. Bounds are logical px (the stage is a 4K canvas); per-viewer
 # overridable on creation.
@@ -64,6 +81,16 @@ enterAnimation = "fadeRise"
 exitAnimation  = "grow"
 animationDuration = 300
 
+# Interface-only adjustments, relative to the stage. Media sizes above are independent.
+[waffles.viewer.chrome]
+uiScale = 1.0
+textScale = 1.0
+fontSizeOffset = 0.0
+[waffles.viewer.chrome.metrics]
+#closeButtonSize = 48
+#viewerTitleFontSize = 18
+#mediaButtonSize = 28
+
 # Fullscreen: a viewer fits the stage minus this margin, over a scrim that blocks the rest of
 # the UI. The scrim is blurred when the viewer's glass is on, else a tint at scrimOpacity.
 [waffles.fullscreen]
@@ -75,3 +102,14 @@ scrimBlurTintOpacity = 0.8
 # glass. Uncomment to give the fullscreen scrim its own, different blur.
 #scrimBlur    = 0.7
 #scrimBlurMax = 48
+
+# Circular-menu interface sizing relative to the owning stage.
+[waffles.quickMenu]
+uiScale = 1.0
+textScale = 1.0
+fontSizeOffset = 0.0
+[waffles.quickMenu.metrics]
+#quickMenuCloseButtonSize = 88
+#quickMenuCloseIconSize = 48
+#quickMenuFontSize = 18
+#quickMenuOuterRadius = 250

@@ -376,6 +376,302 @@ resource database, and platform ID together. If the expected platform is absent,
 correct the configuration or connect to the correct Bridge; do not modify the
 schema or author duplicate platform content to accommodate the mismatch.
 
+### Presentation controls and slide typography
+
+Playlists open with the controller hidden. Press **Ctrl+Shift+P** during an
+interactive presentation to show or hide it. Apps can also call
+`stage.showPresentationController()` or `stage.togglePresentationController()`
+from their own controls. The controller's Close button ends the playlist.
+
+Playback controls follow stage sizing and optional canvas-fit compensation.
+Set authored overrides in `[waffles.sizing.metrics]` or in a custom
+`PresentationController.metrics` map. Examples include
+`presentationBarWidth`, `presentationCounterFontSize`, and
+`presentationNextButtonSize` or `presentationNextIconSize`. The per-button
+roles are `Previous`, `Play`, `Next`, and `Close`. The bar scrolls if the
+controls cannot all fit at their resolved sizes.
+
+Slide text uses its existing composition sizing by default. To opt in, set
+`adjustFontSize: true` on a slide descriptor or on the QML template instance.
+The template adds the effective stage font +/− in slide pixels. Its text
+keeps the authored scale from the template, including any existing text fit
+or elision. Custom templates derived from `DsTemplateFrame` can use
+`font.pixelSize: root.authoredFontSize(baseSize)` for each label that should
+participate. For a custom particle `textFont` binding, call the same function
+when setting its pixel size.
+
+### Stage and launcher sizing
+
+The sizing hierarchy is global defaults → stage → component → named element
+metrics. Migrated components are the launcher and its visuals, viewer title and
+corner buttons, media controls, media fullscreen controller, and stage launcher
+button. Other components retain their existing sizing; see the
+[delivery plan](waffles-sizing-plan.md).
+
+`[waffles.theme]` supplies `uiScale = 1`, `fontScale = 1` and
+`fontSizeOffset = 0`. Each `DsWaffleStage` owns a `DsSizing` context exposed as
+`stage.sizing`. Its `uiScale`, `fontScale` and `fontSizeOffset` initially follow
+the global defaults. `[waffles.sizing]` can replace those defaults for stages;
+ordinary QML assignments override them independently per stage.
+
+For child contexts, UI/font scales multiply inherited values and font offsets
+add. Geometry resolves as `round(authoredSize * effectiveUiScale)`. Fonts resolve
+as `max(1, round(max(1, authoredSize * effectiveFontScale + effectiveFontSizeOffset)
+* effectiveUiScale))`. Offsets are signed authored logical pixels, before UI
+scaling. Invalid nonpositive/nonfinite scale inputs fall back to `1`; nonfinite
+offsets fall back to `0`. Round only the final result.
+
+Canvas-fit compensation is optional and defaults off. The host supplies a
+positive uniform `canvasScale`; enabling `compensateCanvasScale` divides stage
+interface metrics by that factor. Supply only canvas fitting, excluding OS
+device pixel ratio and deliberate user zoom. For a fixed-size canvas:
+
+```qml
+DsWaffleStage {
+    id: stage
+    uiScale: 1.1
+    fontScale: 1.0
+    fontSizeOffset: 2
+    canvasScale: Math.min(fit.width / fit.preferredWidth,
+                         fit.height / fit.preferredHeight)
+    compensateCanvasScale: true
+}
+```
+
+Here `fit` is the host application's `DsFitView`; this expression assumes its
+normal fitting mode. Hosts supporting fit toggles must supply `1` when fitting
+is disabled or original-size mode is active. At a fit factor of `0.5`, a 40-unit
+control with UI scale `1` resolves to 80 canvas units and displays at 40 window
+logical pixels. This does not resize media or authored slide composition.
+Allocate enough canvas space for compensated panels. There is no OS display
+detection or automatic physical sizing.
+
+### Viewer chrome and stage buttons
+
+`stage.sizingMetrics` (or `[waffles.sizing.metrics]`) supplies named authored
+defaults for viewer chrome and the stage launcher-reopen button. A viewer adds
+`chromeScale`, `chromeTextScale`, `chromeFontSizeOffset` and `chromeMetrics`.
+Their settings defaults come from `[waffles.viewer.chrome]` (`uiScale`,
+`textScale`, `fontSizeOffset`, and a `metrics` table). Each control set can add
+its own `uiScale`, `textScale`, `fontSizeOffset` and `metrics`. Numeric overrides
+must be finite and nonnegative; invalid or absent metrics inherit from the base
+context. Use `sizing.metric()` for geometry and `sizing.fontMetric()` for fonts.
+
+```qml
+DsWaffleStage {
+    sizingMetrics: ({ viewerButtonSize: 44, launcherButtonSize: 88 })
+    viewer: Component {
+        TitledMediaViewer {
+            chromeFontSizeOffset: 2
+            chromeMetrics: ({ closeButtonSize: 48, viewerTitleFontSize: 18 })
+        }
+    }
+}
+```
+
+Assign a new metrics object when changing overrides. `IconButton` also accepts
+`sizing` and its own `metrics` for custom individual buttons. Its `metricPrefix`
+selects specific names, e.g. `closeButtonSize` and `closeIconSize`, falling back
+to common viewer metrics. Button hit regions follow the resolved dimensions;
+minimum targets and glyph padding can require a larger size than requested.
+
+| Named metrics | Authored defaults |
+| --- | --- |
+| `viewerButtonSize`, `viewerMinimumButtonSize`, `viewerIconSize`, `viewerIconPadding`, `viewerButtonRadius` | `37`, `24`, `16`, `6`, `20` |
+| `closeButtonSize`, `fullscreenButtonSize`; `closeIconSize`, `fullscreenIconSize` | Common viewer defaults; media fullscreen controller uses its own defaults below |
+| `viewerButtonSpacing` | `-1` shared-edge overlap; supplied overrides must be nonnegative |
+| `viewerTitleHeight`, `viewerTitleFontSize`, `viewerTitlePadding`, `viewerTitleVerticalPadding` | `43`, `16`, `20`, `16` |
+| `mediaControlsHeight`, `mediaControlsOffset`, `mediaHorizontalPadding`, `mediaVerticalPadding`, `mediaSpacing` | `37`, `40`, `12`, `13`, `8` |
+| `mediaButtonSize`, `mediaMinimumButtonSize`, `mediaIconSize` | `24`, `24`, `16` |
+| `videoControlsWidth`, `pdfControlsWidth`, `webControlsWidth` | `356`, `268`, `172` minimum requested pill widths |
+| `sliderTrackHeight`, `sliderHandleSize`, `mediaSliderHeight`, `mediaSliderPadding`, `scrubberMinimumWidth`, `volumeSliderWidth` | `4`, `12`, `24`, `6`, `24`, `80` |
+| `pageCountWidth`, `pageCountFontSize` | `48`, `12` (counter can grow for its text) |
+| `launcherButtonSize`, `launcherButtonMinimumSize`, `launcherButtonIconSize`, `launcherButtonPadding`, `launcherButtonRadius` | `80`, `44`, `36`, `12`, `14` |
+| `launcherButtonLeftMargin`, `launcherButtonBottomMargin` | `48`, `48` |
+| `fullscreenTabSize`, `fullscreenBarWidth`, `fullscreenBarHeight`, `fullscreenBarRadius`, `fullscreenTabRadius` | `30`, `444`, `99`, `20`, `8` |
+| `fullscreenButtonSize`, `fullscreenIconSize` within the media fullscreen controller | `24`, `16` |
+| `fullscreenPadding`, `fullscreenLeftPadding`, `fullscreenTabGap`, `fullscreenSpacing`, `fullscreenRowSpacing`, `fullscreenTitleHeight` | `10`, `28`, `8`, `8`, `6`, `24` |
+
+Individual media actions accept `<action>ButtonSize` and `<action>IconSize`:
+`play`, `loop`, `mute`, `previousPage`, `nextPage`, `resetPdf`, `lockPdf`,
+`keyboard`, `back`, `forward`, `reload`, and `lockWeb`.
+
+The title strip and media rows grow with fonts. Corner buttons scroll vertically
+in short viewers; media controls scroll horizontally in narrow viewers. Pill
+widths grow to accommodate minimum targets (the default web row needs 184 units
+with its five buttons and padding). Media opening size, aspect fitting, resize
+bounds and fullscreen media geometry retain their existing policy.
+
+`FullscreenController` follows the current viewer's context and can add its own
+`uiScale`, `textScale`, `fontSizeOffset` and `metrics`. Existing `barWidth`,
+`barHeight`, `tabSize`, `barRadius` and `tabRadius` properties remain resolved
+logical pixels. Default bar height grows with its contents; default bar width
+is bounded by available parent width while retaining space for window buttons.
+Media controls can scroll inside the bar. The host must still provide enough
+space for the controller's minimum window-button area. Presentation controllers
+and authored presentation text remain a later migration.
+
+### Configure and replace launcher visuals
+
+`DsContentLauncher` owns browsing, search, row activation, scrolling, dragging,
+the docked keyboard, close/reopen, and blocking input to underlying content.
+Its default header and row are exported as `DsLauncherHeader` and
+`DsLauncherRow`; `DsLauncherIcon` supplies the tinted SVG visual.
+
+Appearance defaults come from `app_settings`, under `[waffles.launcher]`.
+Load the containing TOML file through `engine.extra.app_settings`, as with the
+other Waffles settings. Set values before creating the launcher; restart the
+application after editing TOML. Ordinary QML property assignments override them.
+
+| TOML key | Launcher property | Default |
+| --- | --- | --- |
+| `title` | `title` | `"Content Launcher"` |
+| `width`, `height` | `viewerWidth`, `viewerHeight` | `453`, `762` design units |
+| `fontFamily` | `fontFamily` | `"Roboto"` |
+| `textScale` | `textScale` | `1.0` |
+| `uiScale` | `uiScale` | `1.0`, relative to stage sizing |
+| `fontSizeOffset` | `fontSizeOffset` | `0`, added to stage font offset |
+| `rowHeight` | `rowHeight` | `52` design units, minimum requested row height |
+| `metrics` table | `metrics` | Empty map of named authored dimensions/font sizes |
+| `contentTabVisible`, `searchTabVisible` | Same names | `true`, `true` |
+| `iconDirectory` | `iconDirectory` | Empty: use bundled SVGs |
+| `icons` table | `iconOverrides` | Empty map of icon name to URL |
+
+TOML dimensions pass through the launcher's sizing context. Existing QML
+properties `viewerWidth`, `viewerHeight` and `rowHeight` remain **resolved logical
+pixels**; use `launcher.dp(value)` when assigning authored dimensions to them.
+`textScale` multiplies inherited font scaling (minimum local multiplier `0.5`).
+Headers and rows grow for text; long labels elide within the available width.
+Shared loading/empty-state messages follow the launcher context. The docked
+keyboard follows its host width. The bundled Waffles keyboard style also uses
+the host's `DsSizing` for typography. Provide enough panel height for results
+and the keyboard.
+
+`launcher.metric(name, fallback)` resolves a named geometry override;
+`launcher.fontMetric(name, fallback)` resolves a named font override. These and
+`launcher.dp()` / `launcher.fontSize()` are also available to replacement visuals.
+All values in `metrics` are unscaled authored units. Assign a new metrics object
+when changing overrides at runtime so bindings update.
+
+| Named metrics | Defaults |
+| --- | --- |
+| `horizontalPadding`, `rowSpacing`, `rowVerticalPadding` | `24`, `12`, `16` |
+| `rowMinimumHeight` | `rowHeight` setting, otherwise `52` |
+| `thumbnailSize`, `leadingIconSize`, `trailingIconSize` | `34`, `20`, `16` |
+| `tabMinimumWidth`, `tabMinimumHeight`, `tabIconSize` | `130`, `46`, `22` |
+| `closeButtonSize`, `closeIconSize`, `scrollbarWidth` | `44`, `24`, `6` |
+| `titleFontSize`, `tabFontSize`, `rowFontSize` | `32`, `16`, `14` |
+| `sectionFontSize`, `filterFontSize`, `searchFontSize` | `10`, `13`, `15` |
+
+Tab visibility controls the buttons only. `viewMode`, including its default
+`"content"`, and `stage.showLauncher("content" | "search")` remain available.
+Hiding a tab does not restrict content or disable that mode.
+
+```toml
+[waffles.launcher]
+title = "Explore"
+width = 520
+height = 820
+textScale = 1.25
+rowHeight = 64
+icons.search = "%APP%/data/images/brand/search.svg"
+
+[waffles.launcher.metrics]
+closeButtonSize = 52
+rowFontSize = 16
+horizontalPadding = 28
+```
+
+All 19 standard launcher SVGs are bundled with Waffles. Individual icon
+overrides take precedence, then `iconDirectory`, then the bundled directory.
+A custom directory should contain the complete set; a missing custom asset
+does not silently fall back. `iconSource(name)` resolves these sources,
+including environment tokens. The stage's separate reopen button uses the
+bundled Content icon; override `stage.launcherButtonIcon` with a URL if needed.
+
+For a different design, set `headerComponent` and/or `rowComponent` on the
+launcher. Each must create an `Item` with an `implicitHeight`; the launcher
+assigns its width and height. Declare the following properties with defaults,
+**not `required`**, because the loader supplies bindings after creation:
+
+| Visual | Properties supplied by the launcher | Behavior contract |
+| --- | --- | --- |
+| Header | `property var launcher: null` | Emit `viewModeRequested(string mode)` with `"content"` or `"search"`. The host retains header dragging. |
+| Row | `property var launcher: null`, `property var entry: null`, `property bool selected: false` | Draw the item. The host handles taps for library, current-playlist, and search rows; custom rows need no tap handler. |
+
+These properties are optional for a purely decorative visual. Bindings stay
+current when launcher properties or row data change. Guard the initial null
+values. Header buttons may handle input to emit mode requests; keep row
+visuals free of input-grabbing controls to preserve the host's row gestures.
+
+```qml
+DsContentLauncher {
+    // stage/model/openRequested are wired as in the standard integration above.
+    title: qsTr("Explore")
+    textScale: 1.25
+    headerComponent: Component {
+        DsLauncherHeader {} // Or an Item implementing the header contract above.
+    }
+    rowComponent: Component {
+        Rectangle {
+            id: row
+            property var launcher: null
+            property var entry: null
+            property bool selected: false
+            function dp(value) { return row.launcher ? row.launcher.dp(value) : DsTheme.dp(value); }
+            implicitHeight: Math.max(row.dp(64), label.implicitHeight + row.dp(24))
+            color: selected ? DsTheme.selectedSurface : "transparent"
+            Text {
+                id: label
+                anchors.fill: parent
+                anchors.margins: row.dp(12)
+                text: row.entry ? row.entry.title : ""
+                color: row.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
+                font.family: row.launcher ? row.launcher.fontFamily : "Roboto"
+                font.pixelSize: row.launcher ? row.launcher.fontSize(18) : DsTheme.dp(18)
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+        }
+    }
+}
+```
+
+Appearance settings do not change the Bridge content contract. Configure
+content types, search filters, browse/open policy, and routing in
+`waffles_content.toml` and the application adapter.
+
+### Keyboard typography
+
+The search keyboard inherits launcher sizing and the floating keyboard inherits
+stage sizing. The floating frame also uses the stage context for its width and
+title and close label. The bundled style applies the host's font scale and
+signed font offset before scaling the result to the keyboard's actual width.
+That width already includes any UI scale and canvas-fit compensation. Keys and
+previews fit larger text into their layout, and the word candidate row can grow.
+
+Use `[waffles.keyboard]` for an optional keyboard-wide `textScale` or
+`fontSizeOffset`. Set named overrides in `[waffles.keyboard.metrics]`,
+`[waffles.sizing.metrics]`, or a keyboard component's `metrics` map. For example:
+
+```toml
+[waffles.keyboard.metrics]
+keyboardKeyFontSize = 20
+keyboardHintFontSize = 14
+keyboardPreviewFontSize = 26
+keyboardCandidateFontSize = 16
+keyboardAlternateFontSize = 20
+```
+
+Font values are authored pixels at the default 437-unit keyboard width. The
+bundled style also recognizes the roles `Action`, `Mode`, `Locale`,
+`FlickPreview`, `PopupCandidate`, `Language`, `Handwriting`, and
+`FullScreenInput` in the same `keyboard<Role>FontSize` pattern. For the floating
+frame, use `keyboardTitleFontSize`, `keyboardCloseFontSize`, and
+`keyboardFloatingWidth`. The E-menu sizing window can preview inherited stage
+values and named metrics. Keyboard-specific metrics take precedence.
+Third-party Qt Virtual Keyboard styles use their own typography.
+
 ## 5. Register templates and handle hotspots
 
 Register the application's QML Components by renderer name, then let the adapter
@@ -384,17 +680,20 @@ map configured Bridge type IDs to those Components:
 ```qml
 Component { id: mediaTemplate; DsMediaTemplate {} }
 Component { id: customLayoutTemplate; DsCustomLayoutTemplate {} }
+Component { id: particleTextTemplate; DsParticleTextTemplate {} }
 
 DsWaffleStage {
     playlistTemplateByTypeUid: contentModel.templateComponents({
         media: mediaTemplate,
-        customLayout: customLayoutTemplate
+        customLayout: customLayoutTemplate,
+        particleText: particleTextTemplate
     })
 }
 ```
 
 The `[waffles.content.templates."TYPE_UID"]` tables select `renderer = "media"`
-or `"customLayout"`. Additional renderer names need a corresponding application
+or `"customLayout"`; the existing Particle Text type can select `"particleText"`.
+Additional renderer names need a corresponding application
 Component. The settings do not load arbitrary QML filenames. Existing applications
 can still assign `playlistTemplateByTypeUid` directly.
 
@@ -471,10 +770,11 @@ while the stage's whiteboard or ambient view is shown. Hidden or disabled hosts
 close their menus. `closeMenus()` explicitly closes all menus; `openAt(point)`
 opens a menu at a point **local to the host**.
 
-The nine defaults, in order, are `content`, `whiteboard`, `forward`, `arrange`,
-`close_assets`, `gather`, `back`, `asset_browsing`, and `ambient`. Availability
-follows stage state. Content opens the launcher's content view; Asset Browsing
-opens its search view. Ambient emits `ambientRequested()` for the app to handle.
+The default order is `presentation_controller`, `whiteboard`, `forward`,
+`arrange`, `close_assets`, `gather`, `back`, `asset_browsing`, and `ambient`.
+Presentation Controller appears only during an interactive presentation and
+toggles the playback bar. Asset Browsing opens the launcher's search view.
+Ambient emits `ambientRequested()` for the app to handle.
 
 ### Change entries, order, and actions
 
@@ -483,6 +783,9 @@ to replace `iconText`, icons (`iconSource`, or `icon` and `iconPath`),
 `available`, or `trigger(position)`. A custom ID needs a callback; an explicit
 `available: false` prevents dispatch. Use bindings or replace override objects
 when changing them at runtime.
+
+Apps can explicitly include the legacy `content` action to open the launcher's
+content view.
 
 ```qml
 DsWaffleQuickMenu {
@@ -511,12 +814,25 @@ A `trigger` override replaces the standard action's behavior.
 ### Appearance and activation
 
 Waffles defaults to bundled Roboto at 16 px and `DsTheme.accent`.
-Set `config: ({fontFamily: "Roboto", fontSize: 20})` for larger labels.
+Use `metrics: ({quickMenuFontSize: 20})` for larger labels while retaining the shared sizing configuration.
 The circular visual wraps to two lines and fits text inside padded wedge bounds;
 long labels can shrink or elide. Standard action icons are bundled in Waffles,
 and close/selection icons in Core. Applications need no `quick_menu` directory
 for the defaults. `config.closeIcon`, `config.closePressedIcon`, and
 `config.selectionArrow` override the control icons.
+
+The center close button has a contrasting circular 72 × 72 target, a centered 40 × 40 normal icon,
+and a 64 × 64 pressed visual. `DsWaffleQuickMenu` exposes `closeButtonSize`,
+`closeIconSize` and `closePressedIconSize`; Core's `DsQuickMenu` also accepts
+them through `config`. The target always contains both icon states and does
+not depend on image loading. Public close dimensions remain resolved menu-canvas
+units; their default bindings use the shared stage sizing context.
+`config.closeBackgroundColor` and `config.closeBorderColor` customize the disc;
+Waffles defaults follow its theme surface and stroke.
+
+Core's build rejects SVGs that are still Git LFS pointers. Materialize the
+checkout's LFS assets before rebuilding. The menu regression tests also decode
+the bundled close/selection SVGs and check both mouse and touch closing.
 
 Use `rightClickEnabled` and `touchEnabled` to choose activation methods.
 `minimumTouchCount` defaults to 5, `minimumClusterSeparation` to 300,
@@ -683,10 +999,11 @@ does not replace this connection.
 
 | Setting or property | Consumer | Purpose / status |
 | --- | --- | --- |
+| `[waffles.launcher]` | DsQt | Launcher title, dimensions, typography, tab visibility, and icons. |
 | `[waffles.theme]` | DsQt | Colors, glass, and `uiScale` for interface controls. |
 | `[waffles.viewer]` | DsQt | Viewer size limits, initial dimensions, and open/close animation. |
 | `[waffles.fullscreen]` | DsQt | Fullscreen margins and scrim appearance. |
-| `[waffles.keyboard]` | DsQt | Keyboard style and locales. |
+| `[waffles.keyboard]` | DsQt | Keyboard style, locales, and typography overrides for the bundled Waffles style. |
 | `[waffles] controlsIdleSeconds` | DsQt | Delay before eligible viewer controls hide; `0` disables. |
 | `[waffles.playlist] defaultTransition`, `transitionDuration`, `crossfadeMs` | DsQt | Per-slide transitions and whole-playlist crossfade. |
 | `[waffles.playlist] autoStartAmbient` | ECPresenter | Whether the application auto-starts/returns automatically to ambient playback. |
@@ -697,8 +1014,8 @@ does not replace this connection.
 
 Use [theming and settings](waffles-tour/glass-and-theming.html) for detailed
 values. Deploy the application's required icons and fonts as well as the QML
-modules. Standard media/window controls, quick-menu icons, and Roboto are bundled with
-DsQt; application launcher and legacy assets still resolve under `%APP%`.
+modules. Standard media/window controls, launcher and quick-menu icons, and Roboto
+are bundled with DsQt; custom overrides and legacy assets may still use `%APP%`.
 
 ## 9. Verify the integrated application
 
@@ -799,3 +1116,256 @@ on hold. Application-schema adoption and device acceptance remain delivery work.
 Consult the reconciled [backlog](waffles-backlog.md) for ownership and status. Use the
 [Source Tour](waffles-tour/index.html) for deeper component details and the
 [installer guide](articles/installer_guide.md) for packaging.
+
+## Fluid particles and Particle Text
+
+`DsFluidParticleField` is a reusable native Qt Quick item. A periodic 2D fluid grid
+uses semi-Lagrangian velocity advection and pressure projection; particles follow
+the field. Batched scene-graph geometry renders small, colored particles. The
+solver has no per-particle QML objects or JavaScript updates and uses Qt Quick's
+default hardware backend. Stop `running` to freeze progress. Hidden/minimized
+windows stop the simulation clock automatically.
+
+`DsParticleBackground` uses `DsShaderParticleField`, a separate GPU renderer.
+Static seed buffers are uploaded on creation and changes to count or item size; each frame
+updates time and appearance uniforms. Seeds fill one connected 3D volume, weighted toward periodic currents with a populated background;
+shader advection and domain warping gather particles into dense curling currents
+with wisps between them. The overscanned domain recirculates continuously, with
+boundary fades hiding individual particle recycling. Indexed quads use four
+vertices and six 16-bit indices per particle, reducing repeated vertex work.
+A fixed camera projects near/far movement with perspective, particle-size changes,
+and distance shading. The fragment shader keeps the individual specks small.
+This is procedural murmuration motion, rather than a neighbour-based boids or
+physical fluid simulation. Qt Shader Tools
+compiles the shaders for Qt Quick's hardware backends. A software backend displays
+only the flat base. Hidden/minimized windows and `running: false` freeze the clock.
+
+`DsParticleBackground` reads `[waffles.particles]` from app settings:
+`backgroundColor`, `colors` (a list of QColor strings), `particleCount`,
+`particleSize` (stage design pixels), `flowSpeed`, `brightness`, and
+`colorTransitionSeconds`, `depthStrength`, and `swarmScale`. Defaults are 450,000
+particles, size 1.2, speed 0.12, brightness 1.0, eight seconds per colour step,
+depth strength 1.35, and swarm scale 1.15. `flowSpeed` controls collective travel
+and local motion: 0 freezes it, 0.12 is the slow default, 0.25 is quarter speed,
+and 1.0 is the original pace. The range is 0–4 and non-finite values
+are ignored. Colour-transition timing is independent. `depthStrength` (0–2) controls perspective and distance shading;
+zero gives an orthographic view. `swarmScale` (0.25–2.5) controls flow-structure
+size. Counts clamp to 100–1,000,000;
+transition times clamp to 0.05–3,600 seconds. Invalid/empty palettes use white.
+Periodic material colours travel with the deforming volume, keeping moving regions
+coherent through the connected currents and smooth transitions through the
+palette in list order. Colour timing is independent of motion speed. A single
+colour stays constant. `animated: false` hides/stops particles and preserves the
+flat base. Particle Text uses the same `DsShaderParticleField` renderer, palette,
+particle size, speed and depth settings. Gathering and release curve along the
+native current before settling into filled, crisp glyphs.
+
+`DsParticleTextTemplate` forms text in an opaque particle field and reads
+`slide.record.particle_text`. Register its Component against the application's
+Particle Text type ID; the downstream-demo type is `ScCWZMV8UNbx`.
+Appearance comes from `[waffles.particles]`. Settings under
+`[waffles.particleText]` include `textColor`, `fontFamily`, `fontPixelSize` (maximum size),
+`formationDelaySeconds` (0), `formationSeconds`,
+`dissolveSeconds`, `dissolveLeadSeconds`, `solidFillEnabled` (true),
+`solidFillStart` (0.75), `solidFillEnd` (1.0), and `particleDensity` (1.0). Properties can override settings
+per instance. Text wraps and shrinks to fit. Shaped glyph clusters preserve
+ligatures/combining marks. By default, a display-resolution glyph mask fades in
+between 75% and 100% of each letter's formation, with the recruited particles
+fading out by the same amount. Set `solidFillEnabled = false` to keep the letters
+made of particles throughout their hold. The thresholds are fractions of each
+letter's progress, clamped to 0-1; reversed values are used in ascending order,
+and equal values switch instantly. Non-finite values are ignored. These settings
+can change while paused without restarting formation, the flow clock or recruitment.
+They do not change the formation deadline or dissolve duration. Formation borrows existing seeds from
+near the letters. The budget is 1.25 times `particleDensity` times glyph ink area
+divided by particle size squared, capped at 65,536 and half the field for very
+small particle counts. `particleDensity` is a letter-only multiplier: 0.5 recruits
+half the particles, 2 doubles them, and 4 quadruples them until a cap is reached.
+The range is 0.1-16; non-finite values are ignored. Changing density rebuilds
+recruitment once, including while paused, without restarting formation or the
+flow clock. It does not increase total field count or alter sprite size. It is
+independent of field density above that safety limit. The remaining seeds retain
+their native paths, palette, size and clock throughout formation and hold. Only
+borrowed seeds gather and dissolve; no second particle population is spawned.
+Each recruited seed receives a destination from spatially stratified glyph ink.
+Small regions receive slightly randomized points inside the outline, including
+subpixel positions at high densities. Balanced spatial matching pairs nearby
+borrowers and destinations without reusing a small set of landing points. Thin
+strokes and counters retain their shaped outlines. Target generation and matching
+run only when recruitment changes; gathering and release retain the native GPU current.
+`textParticleBudget` and `recruitedParticleCount` expose the budget and active
+assignment count on `DsShaderParticleField`; `meanRecruitmentDistance` reports
+the average pickup-to-target distance in design pixels. Recruitment runs once when geometry
+changes in C++; per-frame flow and gathering remain on the GPU.
+
+Particle setup reuses deterministic seed data (at most one million four-float
+seeds, about 16 MB), up to 64 MiB of prepared glyph payloads and up to 16 MiB
+of destination templates. Layout/destination caches also have entry limits and
+use least-recently-used eviction. Live fields retain their own referenced data;
+transient copies and GPU geometry are additional to these CPU cache budgets.
+Keys include text, font, text colour, item dimensions, device pixel ratio and
+font-database generation; destination keys also include the glyph and effective
+quota. Font-database changes invalidate cached text data. The caches are
+process-local and synchronized; graphics resources are not shared across windows.
+
+Nearby particle selection and spatial matching always use the current flow.
+Existing meshes are reused when only recruitment changes, updating old/new
+borrower targets rather than regenerating the full field. `form()` refreshes
+random letter timings while reusing prepared outlines/masks. `setupStatistics()`
+reports layout/seed/destination hits, stage timings, mesh reuse and cache payload
+sizes for diagnostics. `clearSetupCaches()` clears shared CPU entries; active
+fields keep their referenced data until the next invalidation or activation.
+
+Set `DsWaffleStage.particleBackground` to the background component and bind that
+component's `suspended` to the stage's `particleBackgroundSuspended`. With
+`DsParticleBackground`, the stage leases the actual persistent field and its
+isolated render layer to one Particle Text instance at a time. Its visual parent
+moves into the template while object ownership stays with the background; after
+the letters dissolve, the same field returns home. Motion/palette clocks and
+native particle buffers remain intact. Entry and close do not fade that shared
+field to black. The template stays opaque while releasing its letters.
+Consecutive Particle Text slides in one playlist reuse the renderer, dissolve
+old letters, and form the latest requested text. Other incoming templates retain
+their normal transitions. Idle dismissal waits for release and the wake gesture.
+Standalone Particle Text also works without a stage; stages with a custom
+background that lacks shared-field support retain the clock-handoff fallback.
+
+`formationDelaySeconds` adds a flow-only wait before the random letter timing
+begins. It defaults to 0 and clamps to 0-300 seconds; direct C++ non-finite
+values are ignored (the template normalizes non-finite settings to 0). No
+particles gather and no solid glyph mask appears during the wait. The wait is
+captured when `form()` runs, so changing this setting affects the next activation.
+Pause, playback suspension and hidden/minimized playback freeze the wait. A
+flow-clock handoff does not consume the remaining wait. Navigating away during
+the wait cancels it immediately, without a letter dissolve.
+
+Every activation randomizes glyph start/completion times. `formationSeconds`
+is the entire message's gathering duration after the delay, never multiplied by
+character count. Pause and playback suspension freeze progress. Ambient hold
+reserves at least delay plus formation plus the configured lead. A positive `dissolveLeadSeconds` starts release that
+many seconds before scheduled advancement; zero waits for exit/navigation.
+
+Playlist templates may optionally implement `beginExit()` returning remaining
+exit milliseconds, `remainingSeconds` for ambient timing (-1 for manual/paused),
+and `minimumHoldSeconds`. `DsPlaylistViewer` reveals the incoming slide
+immediately and retains an outgoing template for at least its requested exit
+time, crossfading it on top. Particle Text therefore dissolves into its own
+fluid scene while the next slide appears. Its background is opaque while active;
+the entire outgoing layer fades during transition. Rapid navigation completes
+the old handoff before starting the next one. Templates without these optional
+hooks retain their existing transition and hold behavior.
+
+Particle text is implemented independently from the canonical CMS package:
+registering it does not add fields/types to a deployed Bridge schema.
+
+Consuming applications must use a DsQt build containing these components. An
+older registry package cannot supply newly added QML types; publish a matching
+package before switching an application from a local development prefix back
+to a registry preset.
+
+
+## Figma template renderers and particle media
+
+The Waffles module supplies `DsGalleryGridTemplate`, `DsCarouselTemplate`,
+`DsBaseballCardsTemplate`, `DsCaseStudyTemplate`, `DsAgendaTemplate`,
+`DsCollectionsTemplate`, `DsMessageTemplate`, and `DsLogoMediaTemplate`.
+Register Components by renderer name in `DsContentLauncherModel.templateComponents()`;
+map schema type IDs in `[waffles.content.templates."TYPE_UID"]`. Type IDs stay in the
+application settings, not the renderer implementation. Existing Media, Custom Layout
+and Particle Text registrations continue to work.
+
+`slidesFor()` adds a `templateData` descriptor containing the header, ordered `items`,
+and, for Case Study, independent `cards` and `mediaItems` arrays. Each entry carries
+its UID, title, raw record, media descriptor, local thumbnail, destination, and optional
+`assets`. Configure `slots = { items = "SLOT_UID" }` (or `cards`, `collections`, and
+`media` as appropriate); `assetSlot` selects nested supporting media. This keeps
+record-slot resolution in the Bridge adapter and all visuals independent of Bridge.
+
+All new renderers honor `active`, `paused`, and `playbackSuspended`.
+`DsPlaylistViewer` supplies the optional `stage` context and routes `mediaRequested`
+through the stage to existing floating media viewers. `contentRequested` continues
+through the application's destination resolver. Collections group the viewers they
+open, allowing the collection close control to close that group.
+
+The shared frame, cards, media tiles and asset panel use the Waffles theme. Template
+fonts can be configured with `[waffles.templates] fontFamily = "Roboto"`.
+Missing renderers still use the application's fallback component.
+
+### Particle images and live video
+
+Set the Logo / Media record's `effect` to `particles`. `DsParticleMedia` captures its
+media surface into a bounded GPU texture and `DsParticleMediaField` samples that
+texture in a scene-graph shader. It does not read decoded video frames back to the CPU
+or move individual particles in JavaScript. Geometry changes only when density changes.
+Static images form into a solid image; video remains a moving particle representation.
+Navigation triggers dissolution while the incoming slide appears.
+
+```toml
+[waffles.particleMedia]
+particleCount = 135000
+particleSize = 0.8
+flockStrength = 1.0
+formationSeconds = 2.5
+dissolveSeconds = 1.5
+dissolveLeadSeconds = 1.5
+```
+
+`particleCount` is clamped to 1–1,000,000. `particleSize` is a relative diameter in
+reference units at the 616-pixel preview width (range 0.1–8); it scales with the media
+surface. `flockStrength` ranges from 0 (faithful placement) to 1 (full flock motion).
+These settings are independent of background particles and Particle Text. The source
+texture is capped at 2048 pixels per dimension. Playback/animation suspension retains
+the media position and particle phase. GPU rendering requires a hardware scene-graph
+backend; software-backend tests cover the non-rendering contract separately.
+
+### Per-stage quick-menu sizing
+
+`DsWaffleQuickMenu.sizing` inherits `stage.sizing`, including optional canvas-fit
+compensation. Local `uiScale`, `textScale`, `fontSizeOffset`, and `metrics` come
+from `[waffles.quickMenu]` and `[waffles.quickMenu.metrics]`. The hierarchy is
+stage defaults → menu adjustments → named metrics / action overrides. Core
+receives resolved dimensions and has no Waffles dependency.
+
+Named metrics (authored pixels) include `quickMenuInnerRadius` (125),
+`quickMenuOuterRadius` (230), `quickMenuMinimumRingWidth` (105),
+`quickMenuCloseClearance` (12), `quickMenuIconSize` (28), `quickMenuFontSize` (16),
+`quickMenuMinimumFontSize` (8), `quickMenuLabelInset` (6), `quickMenuLabelSpacing`
+(4), `quickMenuArrowSize` (24), `quickMenuBorderWidth` (4),
+`quickMenuHighlightWidth` (8), `quickMenuHighlightInset` (2),
+`quickMenuPaintPadding` (24), `quickMenuCloseBorderWidth` (1),
+`quickMenuCloseButtonSize` (72), `quickMenuCloseIconSize` (40),
+`quickMenuClosePressedIconSize` (64), `quickMenuEdgeMargin` (8),
+`quickMenuClusterSeparation` (300), and `quickMenuClusterSize` (300).
+Radii are minimum requests: the hole grows to clear the close control, and the
+ring grows for icons and typography. Long labels can still fit or elide within
+wedge bounds. A menu larger than its host is centered; it is not silently shrunk.
+Cluster count and hold time remain independent of sizing.
+
+For individual actions, `actionOverrides: ({content: {iconWidth: 36,
+iconHeight: 32, fontSize: 20}})` supplies authored dimensions, resolved once
+through the same menu context. `closeButtonSize`, `closeIconSize`, and
+`closePressedIconSize` remain resolved public properties for compatibility;
+prefer named metrics for new authored-unit overrides.
+
+### Sizing debug window in the E menu
+
+Apps connect a stage explicitly; Core keeps the Waffles module optional:
+
+```qml
+DsAppBase {
+    sizingDebugView: Component {
+        DsSizingDebugWindow { stage: waffleStage }
+    }
+    DsWaffleStage { id: waffleStage }
+}
+```
+
+Press **E → Tools → Waffles Sizing**. The independent window previews stage UI
+scale, font scale, signed font size offset, canvas-fit compensation, and named
+element metrics. It shows the current host fit factor and effective scale.
+The debug controls use ordinary window sizing so stage compensation cannot make
+them unusable. Changes live in `stage.sizing.debugOverrides`, persist when the
+window is closed, and are session-only. **Reset stage preview** clears them and
+restores the original bindings; it does not write TOML files. Component-local
+metrics retain their normal precedence over inherited stage metrics. OS-based
+automatic sizing remains excluded.

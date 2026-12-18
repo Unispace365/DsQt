@@ -10,6 +10,7 @@ Item {
     property list<DsControlSet> controls
     property var model: null
     property var config: ({})
+    property DsSizing baseSizing: null
     property bool solidBackground: true
     property color backgroundColor: "white"
     property alias tool: canvas.tool
@@ -62,12 +63,14 @@ Item {
                 control.visible = false;
                 control.parent = board;
                 control.signalObject = null;
+                control.baseSizing = null;
             }
         }
         board._attachedControls = Array.from(board.controls);
         for (const control of board.controls) {
             control.parent = controlLayer;
             control.signalObject = board;
+            control.baseSizing = Qt.binding(() => board.baseSizing);
             control.model = Qt.binding(() => board.model);
             control.config = Qt.binding(() => board.config);
             control.width = Qt.binding(() => Math.min(control.implicitWidth || board.width, board.width));

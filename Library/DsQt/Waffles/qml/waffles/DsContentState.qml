@@ -10,6 +10,10 @@ Rectangle {
     id: root
     objectName: "contentState"
     property var viewer: null
+    // Optional stage/component context. Existing consumers retain legacy sizing until migrated.
+    property DsSizing sizing: null
+    function dp(size) { return root.sizing ? root.sizing.dp(size) : DsTheme.dp(size); }
+    function fontSize(size) { return root.sizing ? root.sizing.fontSize(size) : DsTheme.dp(size); }
     property string contentState: viewer ? viewer.loadState : "empty"
     property string title: contentState === "loading" ? qsTr("Loading content") : qsTr("Missing content")
     property string message: contentState === "loading" ? qsTr("Please wait…")
@@ -25,27 +29,27 @@ Rectangle {
 
     Flickable {
         anchors.fill: parent
-        contentHeight: Math.max(height, content.height + DsTheme.dp(32))
+        contentHeight: Math.max(height, content.height + root.dp(32))
         boundsBehavior: Flickable.StopAtBounds
         ColumnLayout {
             id: content
-            width: Math.max(0, Math.min(parent.width - DsTheme.dp(48), DsTheme.dp(400)))
+            width: Math.max(0, Math.min(parent.width - root.dp(48), root.dp(400)))
             x: (parent.width - width) / 2
-            y: Math.max(DsTheme.dp(16), (parent.height - height) / 2)
-            spacing: DsTheme.dp(20)
+            y: Math.max(root.dp(16), (parent.height - height) / 2)
+            spacing: root.dp(20)
             RowLayout {
                 Layout.fillWidth: true
-                spacing: DsTheme.dp(12)
+                spacing: root.dp(12)
                 Image {
-                    Layout.preferredWidth: DsTheme.dp(24)
-                    Layout.preferredHeight: DsTheme.dp(24)
+                    Layout.preferredWidth: root.dp(24)
+                    Layout.preferredHeight: root.dp(24)
                     visible: root.contentState !== "loading"
                     source: "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/missing_content.svg"
                     fillMode: Image.PreserveAspectFit
                 }
                 BusyIndicator {
-                    Layout.preferredWidth: DsTheme.dp(32)
-                    Layout.preferredHeight: DsTheme.dp(32)
+                    Layout.preferredWidth: root.dp(32)
+                    Layout.preferredHeight: root.dp(32)
                     visible: root.contentState === "loading"
                     running: visible && root.visible
                 }
@@ -56,8 +60,8 @@ Rectangle {
                     color: DsTheme.surfaceText
                     font.family: "Roboto"
                     font.weight: Font.Light
-                    font.pixelSize: DsTheme.dp(24)
-                    font.letterSpacing: DsTheme.dp(1)
+                    font.pixelSize: root.fontSize(24)
+                    font.letterSpacing: root.dp(1)
                     wrapMode: Text.Wrap
                 }
             }
@@ -68,7 +72,7 @@ Rectangle {
                 color: DsTheme.surfaceText
                 font.family: "Roboto"
                 font.weight: Font.Light
-                font.pixelSize: DsTheme.dp(16)
+                font.pixelSize: root.fontSize(16)
                 wrapMode: Text.Wrap
             }
             Button {
@@ -76,21 +80,21 @@ Rectangle {
                 objectName: "contentStateAction"
                 visible: root.actionText.length > 0
                 text: root.actionText
-                Layout.minimumHeight: DsTheme.dp(44)
-                Layout.minimumWidth: DsTheme.dp(112)
+                Layout.minimumHeight: Math.max(root.dp(44), action.contentItem.implicitHeight + root.dp(16))
+                Layout.minimumWidth: root.dp(112)
                 Accessible.name: text
                 contentItem: Text {
                     text: action.text
                     textFormat: Text.PlainText
                     color: DsTheme.surfaceText
                     font.family: "Roboto"
-                    font.pixelSize: DsTheme.dp(16)
+                    font.pixelSize: root.fontSize(16)
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     color: action.down ? DsTheme.track : DsTheme.surfaceVariant
-                    radius: DsTheme.dp(6)
+                    radius: root.dp(6)
                     border.width: action.activeFocus ? 2 : 1
                     border.color: action.activeFocus ? DsTheme.accent : DsTheme.track
                 }

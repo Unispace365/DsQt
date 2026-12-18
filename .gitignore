@@ -104,3 +104,6 @@ _build.log
 _build.log.err
 
 .tmp.driveupload
+
+# Local agent instructions
+/AGENTS.md

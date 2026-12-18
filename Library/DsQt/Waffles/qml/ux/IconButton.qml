@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Effects
 import QtQuick.VectorImage
@@ -8,18 +8,29 @@ import Dsqt.Waffles
 
 Button {
     id: root
-    height: DsTheme.dp(37)
-    width: DsTheme.dp(37)
+    property DsSizing sizing: null
+    property var metrics: ({})
+    property string metricPrefix: "viewer"
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing _elementSizing: DsSizing {
+        baseSizing: root.sizing || root._globalSizing
+        metrics: root.metrics
+    }
+    function metric(name, fallback) { return root._elementSizing.metric(name, fallback); }
+    function metricValue(name, fallback) { return root._elementSizing.metricValue(name, fallback); }
+    implicitWidth: Math.max(root.metric(root.metricPrefix + "ButtonSize", root.metricValue("viewerButtonSize", 37)),
+        root.metric("viewerMinimumButtonSize", 24), root._icon + 2 * root._pad)
+    implicitHeight: implicitWidth
+    height: implicitHeight
+    width: implicitWidth
     padding: 0
     property var signalObject: null
     property string iconSource: ""
     property int edge: DsControlSet.Edge.RightOuter
 
-    // Icon glyph size + inner padding, in chrome units (DsTheme.dp) so the button scales with
-    // uiScale. The positioning switches below reference these, not raw px, so the icon stays
-    // correctly placed at any scale.
-    readonly property real _icon: DsTheme.dp(16)
-    readonly property real _pad:  DsTheme.dp(6)
+    // The same resolved metrics position the glyph and size its interaction target.
+    readonly property real _icon: root.metric(root.metricPrefix + "IconSize", root.metricValue("viewerIconSize", 16))
+    readonly property real _pad: root.metric("viewerIconPadding", 6)
     // Glass context from the owning control set (set by the viewer). When present and enabled
     // the button background is glass; otherwise it keeps its own solid look.
     property var glass: null
@@ -27,19 +38,19 @@ Button {
     readonly property real _tlr: edge === DsControlSet.Edge.LeftOuter ||
                                  edge === DsControlSet.Edge.TopOuter ||
                                  edge === DsControlSet.Edge.BottomInner ||
-                                 edge === DsControlSet.Edge.RightInner ? DsTheme.dp(20) : 0
+                                 edge === DsControlSet.Edge.RightInner ? root.metric("viewerButtonRadius", 20) : 0
     readonly property real _trr: edge === DsControlSet.Edge.RightOuter ||
                                  edge === DsControlSet.Edge.TopOuter ||
                                  edge === DsControlSet.Edge.BottomInner ||
-                                 edge === DsControlSet.Edge.LeftInner ? DsTheme.dp(20) : 0
+                                 edge === DsControlSet.Edge.LeftInner ? root.metric("viewerButtonRadius", 20) : 0
     readonly property real _blr: edge === DsControlSet.Edge.LeftOuter ||
                                  edge === DsControlSet.Edge.BottomOuter ||
                                  edge === DsControlSet.Edge.TopInner ||
-                                 edge === DsControlSet.Edge.RightInner ? DsTheme.dp(20) : 0
+                                 edge === DsControlSet.Edge.RightInner ? root.metric("viewerButtonRadius", 20) : 0
     readonly property real _brr: edge === DsControlSet.Edge.RightOuter ||
                                  edge === DsControlSet.Edge.BottomOuter ||
                                  edge === DsControlSet.Edge.TopInner ||
-                                 edge === DsControlSet.Edge.LeftInner ? DsTheme.dp(20) : 0
+                                 edge === DsControlSet.Edge.LeftInner ? root.metric("viewerButtonRadius", 20) : 0
 
     // Button background uses the same glass element + context as the viewer/control sets; it
     // self-samples its own slice from the context's slot. Controls keep their own off-state colour.

@@ -4,7 +4,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
 import QtQuick.Layouts
-import QtQuick.VectorImage
 import Dsqt.Core
 import Dsqt.Waffles
 
@@ -26,9 +25,7 @@ import Dsqt.Waffles
 // viewer (image/video/pdf/web etc.) and call `stage.openViewer`. On a hasChildren-row tap it
 // calls `model.enter(item)`, and the list re-binds to `model.displayedItems`.
 //
-// Icons are resolved from `%APP%/data/images/waffles/content_launcher/<name>.svg` via the
-// app's environment expansion — apps drop their own icon set there (the demo set is in
-// `ECPresenter/data/images/waffles/content_launcher/`).
+// Standard icons are bundled with Waffles. Use iconDirectory or iconOverrides for branding.
 DsViewer {
     id: root
     viewerType: DsViewer.ViewerType.Launcher
@@ -57,12 +54,55 @@ DsViewer {
     visible: opacity > 0
     Behavior on opacity { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
 
-    // Top-of-panel toggle. "search" is a placeholder for 2c; for now it just renders an empty pane.
+    DsSettingsProxy {
+        id: launcherSettings
+        target: "app_settings"
+        prefix: "waffles.launcher"
+    }
+    // Settings supply defaults; ordinary QML assignments override them per instance.
+    property string title: launcherSettings.getString("title", qsTr("Content Launcher"))
+    property string fontFamily: launcherSettings.getString("fontFamily", "Roboto")
+    property real uiScale: launcherSettings.getFloat("uiScale", 1.0)
+    property real textScale: launcherSettings.getFloat("textScale", 1.0)
+    property real fontSizeOffset: launcherSettings.getFloat("fontSizeOffset", 0.0)
+    // Named overrides are authored units; existing dimension properties remain resolved pixels.
+    property var metrics: launcherSettings.getObj("metrics", ({}))
+    property real rowHeight: metric("rowMinimumHeight", launcherSettings.getFloat("rowHeight", 52))
+    property DsSizing _globalSizing: DsSizing {}
+    readonly property DsSizing sizing: DsSizing {
+        baseSizing: root.stage && root.stage.sizing ? root.stage.sizing : root._globalSizing
+        uiScale: root.uiScale
+        fontScale: isFinite(root.textScale) ? Math.max(0.5, root.textScale) : 1
+        fontSizeOffset: root.fontSizeOffset
+    }
+    // Visibility only: either mode remains accessible through viewMode / stage.showLauncher().
+    property bool contentTabVisible: launcherSettings.getBool("contentTabVisible", true)
+    property bool searchTabVisible: launcherSettings.getBool("searchTabVisible", true)
+    property string iconDirectory: launcherSettings.getString("iconDirectory", "")
+    property var iconOverrides: launcherSettings.getObj("icons", ({}))
+    property Component headerComponent: Component { DsLauncherHeader {} }
+    property Component rowComponent: Component { DsLauncherRow {} }
+
+    function fontSize(size) {
+        return root.sizing.fontSize(size);
+    }
+
+    function dp(size) { return root.sizing.dp(size); }
+
+    function metricValue(name, fallback) {
+        const value = root.metrics ? root.metrics[name] : undefined;
+        return typeof value === "number" && isFinite(value) && value >= 0 ? value : fallback;
+    }
+
+    function metric(name, fallback) { return root.dp(root.metricValue(name, fallback)); }
+    function fontMetric(name, fallback) { return root.fontSize(root.metricValue(name, fallback)); }
+
+    // Top-of-panel browsing/search toggle.
     property string viewMode: "content"
 
-    // Panel sized in chrome units (DsTheme.dp) so the whole launcher scales with uiScale.
-    viewerWidth: DsTheme.dp(453)
-    viewerHeight: DsTheme.dp(762)
+    // Panel dimensions follow the stage context and optional canvas-fit compensation.
+    viewerWidth: root.dp(launcherSettings.getFloat("width", 453))
+    viewerHeight: root.dp(launcherSettings.getFloat("height", 762))
     width: viewerWidth
     height: viewerHeight
 
@@ -74,7 +114,7 @@ DsViewer {
     Component.onCompleted: {
         if (parent) {
             x = Math.round(parent.width / 2 - width / 2);
-            y = 100;
+            y = root.dp(100);
         }
         opacity = Qt.binding(() => root.shown ? 1 : 0);
     }
@@ -87,7 +127,7 @@ DsViewer {
     property real  glassBlur:        stage ? stage.glassBlur : DsTheme.glassBlur
     property int   glassBlurMax:     stage ? stage.glassBlurMax : DsTheme.glassBlurMax
     property real  glassBlurMultiplier: stage ? stage.glassBlurMultiplier : DsTheme.glassBlurMultiplier
-    property real  glassRadius:      DsTheme.dp(20)
+    property real  glassRadius:      root.dp(20)
     property color glassBorderColor: stage ? stage.glassBorderColor : DsTheme.stroke
     property real  glassBorderWidth: stage ? stage.glassBorderWidth : DsTheme.glassBorderWidth
 
@@ -114,8 +154,12 @@ DsViewer {
     }
 
     // Resolve an icon URL by short name (no extension).
-    function _icon(name) {
-        return Ds.env.expandUrl("%APP%/data/images/waffles/content_launcher/" + name + ".svg");
+    function iconSource(name) {
+        const override = root.iconOverrides ? root.iconOverrides[name] : "";
+        if (override) return Ds.env.expandUrl(override.toString());
+        const directory = root.iconDirectory
+            || "qrc:/qt/qml/Dsqt/Waffles/data/images/waffles/content_launcher";
+        return Ds.env.expandUrl(directory.replace(/\/+$/, "") + "/" + name + ".svg");
     }
 
     // Map an item's kind to the leading icon name. Used when a drillable item has no thumbnail.
@@ -148,68 +192,6 @@ DsViewer {
     // Reusable inline components.
     // -----------------------------------------------------------------------------------------
 
-    // Colourised vector icon. Retints the SVG to `color` via MultiEffect — keeps SVGs theme-aware.
-    component DsLauncherIcon: Item {
-        id: dlIcon
-        property url source
-        property color color: DsTheme.surfaceText
-        property int sourceSize: DsTheme.dp(20)
-        width: sourceSize
-        height: sourceSize
-        VectorImage {
-            anchors.fill: parent
-            source: dlIcon.source
-            preferredRendererType: VectorImage.CurveRenderer
-            layer.enabled: true
-            layer.effect: MultiEffect {
-                colorization: 1.0
-                colorizationColor: dlIcon.color
-            }
-        }
-    }
-
-    // Content / Search tab pill.
-    component TabPill: Rectangle {
-        id: pill
-        property string label
-        property string iconName
-        property bool active: false
-        signal clicked()
-        implicitWidth: DsTheme.dp(130)
-        implicitHeight: DsTheme.dp(46)
-        radius: DsTheme.dp(23)
-        color: pill.active ? DsTheme.selectedSurface : DsTheme.surfaceVariant
-        border.color: DsTheme.stroke
-        border.width: pill.active ? 0 : 1
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: DsTheme.dp(14)
-            anchors.rightMargin: DsTheme.dp(16)
-            spacing: DsTheme.dp(8)
-            DsLauncherIcon {
-                Layout.preferredWidth: DsTheme.dp(22)
-                Layout.preferredHeight: DsTheme.dp(22)
-                sourceSize: DsTheme.dp(22)
-                source: root._icon(pill.iconName)
-                color: pill.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
-            }
-            Text {
-                Layout.fillWidth: true
-                text: pill.label
-                color: pill.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
-                font.family: "Roboto"
-                font.pixelSize: DsTheme.dp(16)
-                verticalAlignment: Text.AlignVCenter
-            }
-        }
-        TapHandler {
-            gesturePolicy: TapHandler.ReleaseWithinBounds
-            // Let the list scroll, but keep background PDF handlers from stealing the tap.
-            grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.ApprovesTakeOverByItems
-            onTapped: pill.clicked()
-        }
-    }
-
     // A search type-filter chip. Single-select: tapping sets the model's searchKinds to this
     // chip's `kinds` ([] for "All"); active when the model's current filter matches.
     component FilterChip: Rectangle {
@@ -221,19 +203,22 @@ DsViewer {
         readonly property bool active: chip.targetModel
             ? root._kindsEqual(chip.targetModel.searchKinds, chip.kinds)
               && root._kindsEqual(chip.targetModel.searchTypeUids || [], chip.typeUids) : false
-        implicitHeight: DsTheme.dp(32)
-        implicitWidth: chipText.implicitWidth + DsTheme.dp(28)
-        radius: DsTheme.dp(16)
+        implicitHeight: Math.max(root.dp(32), chipText.implicitHeight + root.dp(12))
+        implicitWidth: Math.min(chipText.implicitWidth + root.dp(28), parent ? parent.width : Infinity)
+        radius: root.dp(16)
         color: chip.active ? DsTheme.selectedSurface : DsTheme.surfaceVariant
         border.color: DsTheme.stroke
         border.width: chip.active ? 0 : 1
         Text {
             id: chipText
             anchors.centerIn: parent
+            width: Math.max(0, parent.width - root.dp(28))
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignHCenter
             text: chip.label
             color: chip.active ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
-            font.family: "Roboto"
-            font.pixelSize: DsTheme.dp(13)
+            font.family: root.fontFamily
+            font.pixelSize: root.fontMetric("filterFontSize", 13)
         }
         TapHandler {
             gesturePolicy: TapHandler.ReleaseWithinBounds
@@ -248,123 +233,26 @@ DsViewer {
         }
     }
 
-    // A single launcher row — 34px leading slot (thumbnail or kind-icon), title, trailing icon.
-    // Highlights in selectedSurface on `selected`. Used by both the current-playlist row and the
-    // ListView delegate.
+    // The host retains input behavior when applications replace the row drawing.
     component LauncherRow: Item {
         id: lrow
         property var item: null
         property bool selected: false
         signal activated()
-
-        implicitHeight: DsTheme.dp(52)
-
-        // Selected-row background (Primary-50 across the full row).
-        Rectangle {
+        implicitHeight: Math.max(root.rowHeight, rowVisual.status === Loader.Ready && rowVisual.item ? rowVisual.item.implicitHeight : 0)
+        clip: true
+        Loader {
+            id: rowVisual
             anchors.fill: parent
-            color: lrow.selected ? DsTheme.selectedSurface : "transparent"
-        }
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: DsTheme.dp(24)
-            anchors.rightMargin: DsTheme.dp(24)
-            spacing: DsTheme.dp(12)
-
-            // Leading 34x34. Three states:
-            //   - thumbnail present   → rounded thumbnail
-            //   - drillable, no thumb → Tonal-10 rounded square + kind icon (folder / playlist)
-            //   - leaf, no thumb      → empty (rare; could add per-kind leaf icons later)
-            Item {
-                Layout.preferredWidth: DsTheme.dp(34)
-                Layout.preferredHeight: DsTheme.dp(34)
-
-                // Kind-icon container for drillable items without a thumbnail.
-                Rectangle {
-                    anchors.fill: parent
-                    radius: DsTheme.dp(10)
-                    color: DsTheme.surfaceVariant
-                    visible: lrow.item && lrow.item.hasChildren && !lrow.item.thumbnail
-                }
-                DsLauncherIcon {
-                    anchors.centerIn: parent
-                    visible: lrow.item && lrow.item.hasChildren && !lrow.item.thumbnail
-                    sourceSize: DsTheme.dp(20)
-                    source: lrow.item ? root._icon(root._leadingIconFor(lrow.item.kind)) : ""
-                    color: lrow.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
-                }
-
-                // Thumbnail — rounded via MultiEffect mask. Always shown when present, even on
-                // drillable items (a folder/Asset/playlist with a cover image looks nicer than
-                // the icon fallback). The trailing chevron still indicates drillability.
-                Image {
-                    id: thumbImg
-                    anchors.fill: parent
-                    source: (lrow.item && lrow.item.thumbnail) ? lrow.item.thumbnail : ""
-                    visible: false
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    smooth: true
-                    sourceSize.width: 68
-                    sourceSize.height: 68
-                }
-                Rectangle {
-                    id: thumbMask
-                    anchors.fill: parent
-                    radius: DsTheme.dp(10)
-                    visible: false
-                    layer.enabled: true
-                }
-                MultiEffect {
-                    anchors.fill: parent
-                    visible: lrow.item && lrow.item.thumbnail
-                    source: thumbImg
-                    maskEnabled: true
-                    maskSource: thumbMask
-                }
-            }
-
-            // Title.
-            Text {
-                Layout.fillWidth: true
-                text: lrow.item ? lrow.item.title : ""
-                color: lrow.selected ? DsTheme.selectedSurfaceText : DsTheme.surfaceText
-                font.family: "Roboto"
-                font.pixelSize: DsTheme.dp(14)
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-            }
-
-            // Trailing — type icon (16x16) for media, chevron for hasChildren, empty otherwise.
-            DsLauncherIcon {
-                Layout.preferredWidth: DsTheme.dp(16)
-                Layout.preferredHeight: DsTheme.dp(16)
-                sourceSize: DsTheme.dp(16)
-                visible: lrow.item && (lrow.item.hasChildren || root._typeIconFor(lrow.item.kind) !== "")
-                source: {
-                    if (!lrow.item) return "";
-                    if (lrow.item.hasChildren) return root._icon("next");
-                    const t = root._typeIconFor(lrow.item.kind);
-                    return t ? root._icon(t) : "";
-                }
-                color: lrow.selected ? DsTheme.selectedSurfaceText
-                                     : Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.75)
+            sourceComponent: root.rowComponent
+            onLoaded: {
+                if ("launcher" in item) item.launcher = Qt.binding(() => root);
+                if ("entry" in item) item.entry = Qt.binding(() => lrow.item);
+                if ("selected" in item) item.selected = Qt.binding(() => lrow.selected);
             }
         }
-
-        // Thin Tonal-10 divider at the bottom of every row (Figma look).
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: DsTheme.stroke
-            opacity: lrow.selected ? 0 : 0.6
-        }
-
         TapHandler {
             gesturePolicy: TapHandler.ReleaseWithinBounds
-            // Let the list scroll, but keep background PDF handlers from stealing the tap.
             grabPermissions: PointerHandler.CanTakeOverFromItems | PointerHandler.ApprovesTakeOverByItems
             onTapped: lrow.activated()
         }
@@ -390,10 +278,10 @@ DsViewer {
     DsGlassBackground {
         anchors.fill: parent
         context: glassContext
-        topLeftRadius: DsTheme.dp(20)
-        topRightRadius: DsTheme.dp(20)
-        bottomLeftRadius: DsTheme.dp(20)
-        bottomRightRadius: DsTheme.dp(20)
+        topLeftRadius: root.dp(20)
+        topRightRadius: root.dp(20)
+        bottomLeftRadius: root.dp(20)
+        bottomRightRadius: root.dp(20)
         fallbackColor: Qt.rgba(DsTheme.surface.r, DsTheme.surface.g, DsTheme.surface.b, 0.9)
     }
 
@@ -403,45 +291,32 @@ DsViewer {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: DsTheme.dp(28) + titleText.height + DsTheme.dp(14) + tabRow.height
+        height: headerVisual.status === Loader.Ready && headerVisual.item ? headerVisual.item.implicitHeight : 0
 
-        // Include the top and side padding in the drag area, away from keyboard gestures.
+        // Keep multi-touch on replacement headers from reaching viewers underneath.
+        PinchHandler {
+            target: null
+            minimumPointCount: 2
+            maximumPointCount: 10
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+        }
+        // Keep the entire header draggable, including padding, with any visual.
         DragHandler {
             target: root
             enabled: !panelDrag.enabled
         }
-
-        Text {
-            id: titleText
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.topMargin: DsTheme.dp(28)
-            anchors.leftMargin: DsTheme.dp(24)
-            text: "Content Launcher"
-            color: DsTheme.surfaceText
-            font.family: "Roboto"
-            font.pixelSize: DsTheme.dp(32)
-            font.weight: 100   // Roboto Variable's lightest weight (= Font.Thin)
-            font.letterSpacing: 0.5
+        Loader {
+            id: headerVisual
+            focus: true
+            anchors.fill: parent
+            sourceComponent: root.headerComponent
+            onLoaded: if ("launcher" in item) item.launcher = Qt.binding(() => root)
         }
-
-        Row {
-            id: tabRow
-            anchors.top: titleText.bottom
-            anchors.left: titleText.left
-            anchors.topMargin: DsTheme.dp(14)
-            spacing: DsTheme.dp(14)
-            TabPill {
-                label: "Content"
-                iconName: (root.viewMode === "content") ? "content_selected" : "content"
-                active: (root.viewMode === "content")
-                onClicked: root.viewMode = "content"
-            }
-            TabPill {
-                label: "Search"
-                iconName: (root.viewMode === "search") ? "search_selected" : "search"
-                active: (root.viewMode === "search")
-                onClicked: root.viewMode = "search"
+        Connections {
+            target: headerVisual.item
+            ignoreUnknownSignals: true
+            function onViewModeRequested(mode) {
+                if (mode === "content" || mode === "search") root.viewMode = mode;
             }
         }
     }
@@ -468,8 +343,8 @@ DsViewer {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: keyboardArea.top
-        anchors.topMargin: DsTheme.dp(16)
-        anchors.bottomMargin: DsTheme.dp(12)
+        anchors.topMargin: root.dp(16)
+        anchors.bottomMargin: root.dp(12)
 
         Loader {
             anchors.fill: parent
@@ -486,9 +361,9 @@ DsViewer {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: closeBtn.top
-        anchors.leftMargin: DsTheme.dp(8)
-        anchors.rightMargin: DsTheme.dp(8)
-        anchors.bottomMargin: DsTheme.dp(6)
+        anchors.leftMargin: root.dp(8)
+        anchors.rightMargin: root.dp(8)
+        anchors.bottomMargin: root.dp(6)
         clip: true
         height: (root.viewMode === "search" && keyboardLoader.item && keyboardLoader.item.panelActive)
                 ? keyboardLoader.item.panelHeight : 0
@@ -510,7 +385,10 @@ DsViewer {
 
     Component {
         id: keyboardComponent
-        DsVirtualKeyboard {}
+        DsVirtualKeyboard {
+            stage: root.stage as DsWaffleStage
+            baseSizing: root.sizing
+        }
     }
 
     // Content pane: breadcrumb (drilled-in) OR CURRENT PLAYLIST + CONTENT LIBRARY (at root) + list.
@@ -523,23 +401,23 @@ DsViewer {
             Item {
                 visible: root.model && !root.model.atRoot
                 Layout.fillWidth: true
-                Layout.preferredHeight: DsTheme.dp(44)
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
+                Layout.preferredHeight: Math.max(root.dp(44), root.fontMetric("rowFontSize", 14) + root.dp(16))
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
 
                 RowLayout {
                     anchors.fill: parent
-                    spacing: DsTheme.dp(12)
+                    spacing: root.dp(12)
 
                     Rectangle {
-                        Layout.preferredWidth: DsTheme.dp(32)
-                        Layout.preferredHeight: DsTheme.dp(32)
-                        radius: DsTheme.dp(8)
+                        Layout.preferredWidth: root.dp(32)
+                        Layout.preferredHeight: root.dp(32)
+                        radius: root.dp(8)
                         color: DsTheme.surfaceVariant
                         DsLauncherIcon {
                             anchors.centerIn: parent
-                            sourceSize: DsTheme.dp(18)
-                            source: root._icon("back")
+                            sourceSize: root.dp(18)
+                            source: root.iconSource("back")
                             color: DsTheme.surfaceText
                         }
                         TapHandler {
@@ -556,8 +434,8 @@ DsViewer {
                             return root.model.path.map(it => it.title).join("  ›  ");
                         }
                         color: DsTheme.surfaceText
-                        font.family: "Roboto"
-                        font.pixelSize: DsTheme.dp(14)
+                        font.family: root.fontFamily
+                        font.pixelSize: root.fontMetric("rowFontSize", 14)
                         elide: Text.ElideLeft
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -570,13 +448,13 @@ DsViewer {
                          && root.model.currentPlaylist.launcherVisible !== false
                 text: "CURRENT PLAYLIST"
                 color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
-                font.family: "Roboto"
-                font.pixelSize: DsTheme.dp(10)
+                font.family: root.fontFamily
+                font.pixelSize: root.fontMetric("sectionFontSize", 10)
                 font.letterSpacing: 0.5
                 font.weight: Font.Light
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(4)
-                Layout.bottomMargin: DsTheme.dp(6)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(4)
+                Layout.bottomMargin: root.dp(6)
             }
 
             // The current-playlist row (root only).
@@ -599,13 +477,13 @@ DsViewer {
                 visible: root.model && root.model.atRoot
                 text: "CONTENT LIBRARY"
                 color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
-                font.family: "Roboto"
-                font.pixelSize: DsTheme.dp(10)
+                font.family: root.fontFamily
+                font.pixelSize: root.fontMetric("sectionFontSize", 10)
                 font.letterSpacing: 0.5
                 font.weight: Font.Light
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(14)
-                Layout.bottomMargin: DsTheme.dp(6)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(14)
+                Layout.bottomMargin: root.dp(6)
             }
 
             // The list.
@@ -619,6 +497,7 @@ DsViewer {
                 boundsBehavior: Flickable.StopAtBounds
 
                 DsContentState {
+                    sizing: root.sizing
                     anchors.fill: parent
                     visible: list.count === 0
                     contentState: root.model && (root.model.ready === undefined || root.model.ready)
@@ -646,12 +525,12 @@ DsViewer {
                 }
 
                 ScrollBar.vertical: ScrollBar {
-                    width: DsTheme.dp(6)
+                    width: root.metric("scrollbarWidth", 6)
                     padding: 0
                     policy: ScrollBar.AsNeeded
                     visible: size < 1.0
                     contentItem: Rectangle {
-                        implicitWidth: DsTheme.dp(6)
+                        implicitWidth: root.metric("scrollbarWidth", 6)
                         radius: width / 2
                         color: DsTheme.track
                     }
@@ -671,10 +550,10 @@ DsViewer {
             // Type filter chips (single-select; "All" clears the filter).
             Flow {
                 Layout.fillWidth: true
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
-                Layout.bottomMargin: DsTheme.dp(12)
-                spacing: DsTheme.dp(8)
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
+                Layout.bottomMargin: root.dp(12)
+                spacing: root.dp(8)
 
                 Repeater {
                     model: root.searchFilters
@@ -695,7 +574,7 @@ DsViewer {
 
                 Text {
                     anchors.centerIn: parent
-                    width: parent.width - 48
+                    width: Math.max(0, parent.width - root.dp(48))
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: resultsList.count === 0
@@ -708,8 +587,8 @@ DsViewer {
                                                          : "No matching content";
                     }
                     color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.55)
-                    font.family: "Roboto"
-                    font.pixelSize: DsTheme.dp(14)
+                    font.family: root.fontFamily
+                    font.pixelSize: root.fontMetric("rowFontSize", 14)
                 }
 
                 ListView {
@@ -738,12 +617,12 @@ DsViewer {
                     }
 
                     ScrollBar.vertical: ScrollBar {
-                        width: DsTheme.dp(6)
+                        width: root.metric("scrollbarWidth", 6)
                         padding: 0
                         policy: ScrollBar.AsNeeded
                         visible: size < 1.0
                         contentItem: Rectangle {
-                            implicitWidth: DsTheme.dp(6)
+                            implicitWidth: root.metric("scrollbarWidth", 6)
                             radius: width / 2
                             color: DsTheme.track
                         }
@@ -756,30 +635,30 @@ DsViewer {
             // focus on open so the docked virtual keyboard shows automatically.
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: DsTheme.dp(46)
-                Layout.leftMargin: DsTheme.dp(24)
-                Layout.rightMargin: DsTheme.dp(24)
-                Layout.topMargin: DsTheme.dp(12)
-                Layout.bottomMargin: DsTheme.dp(12)
+                Layout.preferredHeight: Math.max(root.dp(46), root.fontMetric("searchFontSize", 15) + root.dp(24))
+                Layout.leftMargin: root.metric("horizontalPadding", 24)
+                Layout.rightMargin: root.metric("horizontalPadding", 24)
+                Layout.topMargin: root.dp(12)
+                Layout.bottomMargin: root.dp(12)
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: DsTheme.dp(23)
+                    radius: root.dp(23)
                     color: DsTheme.surfaceVariant
                     border.color: DsTheme.stroke
                     border.width: 1
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: DsTheme.dp(16)
-                        anchors.rightMargin: DsTheme.dp(12)
-                        spacing: DsTheme.dp(10)
+                        anchors.leftMargin: root.dp(16)
+                        anchors.rightMargin: root.dp(12)
+                        spacing: root.dp(10)
 
                         DsLauncherIcon {
-                            Layout.preferredWidth: DsTheme.dp(18)
-                            Layout.preferredHeight: DsTheme.dp(18)
-                            sourceSize: DsTheme.dp(18)
-                            source: root._icon("search")
+                            Layout.preferredWidth: root.dp(18)
+                            Layout.preferredHeight: root.dp(18)
+                            sourceSize: root.dp(18)
+                            source: root.iconSource("search")
                             color: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.6)
                         }
 
@@ -791,8 +670,8 @@ DsViewer {
                             placeholderText: "Search content"
                             color: DsTheme.surfaceText
                             placeholderTextColor: Qt.rgba(DsTheme.surfaceText.r, DsTheme.surfaceText.g, DsTheme.surfaceText.b, 0.5)
-                            font.family: "Roboto"
-                            font.pixelSize: DsTheme.dp(15)
+                            font.family: root.fontFamily
+                            font.pixelSize: root.fontMetric("searchFontSize", 15)
                             background: null
                             leftPadding: 0
                             rightPadding: 0
@@ -818,11 +697,11 @@ DsViewer {
                         }
 
                         DsLauncherIcon {
-                            Layout.preferredWidth: DsTheme.dp(16)
-                            Layout.preferredHeight: DsTheme.dp(16)
-                            sourceSize: DsTheme.dp(16)
+                            Layout.preferredWidth: root.dp(16)
+                            Layout.preferredHeight: root.dp(16)
+                            sourceSize: root.dp(16)
                             visible: searchField.text.length > 0
-                            source: root._icon("close")
+                            source: root.iconSource("close")
                             color: DsTheme.surfaceText
                             // Reset the model too: searchField.clear() is a programmatic change so
                             // it doesn't fire onTextEdited, which is what syncs model.searchQuery.
@@ -867,9 +746,9 @@ DsViewer {
         }
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: parent.bottom
-        width: DsTheme.dp(44)
-        height: DsTheme.dp(44)
-        radius: DsTheme.dp(8)
+        width: root.metric("closeButtonSize", 44)
+        height: width
+        radius: root.dp(8)
         color: DsTheme.surfaceVariant
         border.color: DsTheme.stroke
         border.width: 1
@@ -885,8 +764,8 @@ DsViewer {
 
         DsLauncherIcon {
             anchors.centerIn: parent
-            sourceSize: DsTheme.dp(24)
-            source: root._icon("close")
+            sourceSize: root.metric("closeIconSize", 24)
+            source: root.iconSource("close")
             color: DsTheme.surfaceText
         }
     }

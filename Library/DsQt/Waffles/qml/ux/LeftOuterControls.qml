@@ -7,13 +7,13 @@ import QtQuick.VectorImage
 DsControlSet {
     id: leftButtons
     edge: DsControlSet.Edge.LeftOuter
-    width: 37
+    width: leftButtons.metric("viewerButtonSize", 37)
 
     //set visible to true to see the container
     visible: false
 
     ColumnLayout {
-        anchors.fill: rightButtons
+        anchors.fill: leftButtons
         spacing: -1
         Item {
             Layout.fillHeight: true
